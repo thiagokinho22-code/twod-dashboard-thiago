@@ -1346,14 +1346,14 @@
                                         <span class="studio-mini-badge muted">Nenhuma lista carregada</span>
                                     </div>
                                 </div>
-                                <p>Suba o arquivo <code>.docx</code> do Google Docs ou dê <strong>Ctrl+C → Ctrl+V</strong> direto na caixa abaixo. Itens em <strong>verde</strong> já entram marcados como feitos.</p>
+                                <p>Suba o arquivo <code>.docx</code> do Google Docs, dê <strong>Ctrl+C → Ctrl+V</strong> ou envie direto pela extensão do FUN Digital. Aceita o padrão limpo (<code>PostID | Conta | UTM-1 | ações</code>) e o formato antigo.</p>
                             </div>
                             <button type="button" id="btn-dup-queue-toggle" class="btn btn-outline btn-sm" onclick="toggleDupQueueCard()">Recolher</button>
                         </div>
 
                         <div id="dup-queue-body">
                             <div class="dup-queue-input-bar">
-                                <textarea id="dup-queue-paste-box" class="twod-input dup-queue-paste-box" rows="3" placeholder="Cole aqui direto do Google Docs (preserva os verdes como concluídos!) ou escreva linhas tipo: 24572 1 - 5 países"></textarea>
+                                <textarea id="dup-queue-paste-box" class="twod-input dup-queue-paste-box" rows="3" placeholder="Cole aqui do Google Docs, da extensão FUN Digital ([site] + 2494 | Conta 01 | UTM-1 | bloco) ou no formato antigo (24572 1 - 5 países)"></textarea>
                                 <div class="dup-queue-input-actions">
                                     <input type="file" id="dup-queue-docx-input" accept=".docx" style="display:none;" onchange="handleDupQueueDocxUpload(this.files); this.value='';">
                                     <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('dup-queue-docx-input').click()">📄 Subir .DOCX</button>
@@ -2089,7 +2089,7 @@
     </button>
 
     <script src="app.js?v=9.19"></script>
-    <script src="duplicator_queue.js?v=1.1"></script>
+    <script src="duplicator_queue.js?v=1.2"></script>
     <script src="studio.js?v=1.11"></script>
     <script src="creative_gen.js?v=1.2"></script>
     <script src="campaign_builder.js?v=1.11"></script>

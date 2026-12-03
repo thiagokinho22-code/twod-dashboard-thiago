@@ -61,7 +61,8 @@ function isCssColorOrange(colorStr) {
 function extractParagraphsFromGoogleDocsHtml(htmlStr) {
     if (!htmlStr || typeof DOMParser === 'undefined') return [];
     const doc = new DOMParser().parseFromString(htmlStr, 'text/html');
-    const blocks = doc.querySelectorAll('p, li, h1, h2, h3, h4, div');
+    doc.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
+    const blocks = doc.querySelectorAll('p, li, h1, h2, h3, h4, div, pre');
     const seen = new Set();
     const out = [];
 
@@ -87,14 +88,17 @@ function extractParagraphsFromGoogleDocsHtml(htmlStr) {
     if (blocks.length > 0) {
         blocks.forEach(el => {
             // Ignora containers que encapsulam outros <p>/<li>
-            if (el.querySelector('p, li, div')) return;
-            const txt = (el.textContent || '').replace(/\u00a0/g, ' ').trim();
-            if (!txt) return;
-            const key = `${out.length}:${txt}`;
-            if (seen.has(key)) return;
-            seen.add(key);
+            if (el.querySelector('p, li, div, pre')) return;
+            const rawLines = (el.textContent || '').replace(/\u00a0/g, ' ').split(/\r?\n/);
             const { isGreen, isOrange } = checkNodeColors(el);
-            out.push({ text: txt, is_green: isGreen, is_orange: isOrange });
+            rawLines.forEach(rawLn => {
+                const txt = rawLn.trim();
+                if (!txt) return;
+                const key = `${out.length}:${txt}`;
+                if (seen.has(key)) return;
+                seen.add(key);
+                out.push({ text: txt, is_green: isGreen, is_orange: isOrange });
+            });
         });
     }
 
@@ -106,19 +110,99 @@ function extractParagraphsFromGoogleDocsHtml(htmlStr) {
 }
 
 const KNOWN_QUEUE_COUNTRY_REFS = [
-    { key: 'eua_ing', patterns: ['eua ing', 'estados unidos ing', 'us ing'], label: 'EUA (Inglês)', searchAccountSet: 'estados unidos', blockId: null, countryName: 'EUA' },
-    { key: 'eua_esp', patterns: ['eua esp', 'eua ing/esp', 'estados unidos esp'], label: 'EUA (Espanhol)', searchAccountSet: 'estados unidos', blockId: null, countryName: 'EUA' },
-    { key: 'eua', patterns: ['eua', 'estados unidos', 'usa'], label: 'EUA', searchAccountSet: 'estados unidos', blockId: null, countryName: 'EUA' },
-    { key: 'brasil', patterns: ['brasil', 'brazil'], label: 'Brasil', searchAccountSet: 'brasil', blockId: null, countryName: 'Brasil' },
+    { key: 'eua_ing', patterns: ['eua ing', 'eua ingles', 'estados unidos ing', 'estados unidos ingles', 'us ing', 'us ingles'], label: 'EUA (Inglês)', searchAccountSet: 'estados unidos', blockId: null, countryName: 'EUA' },
+    { key: 'eua_esp', patterns: ['eua esp', 'eua espanhol', 'eua ing/esp', 'estados unidos esp', 'estados unidos espanhol', 'us esp', 'us espanhol'], label: 'EUA (Espanhol)', searchAccountSet: 'estados unidos', blockId: null, countryName: 'EUA' },
+    { key: 'eua', patterns: ['eua', 'estados unidos', 'usa', 'us'], label: 'EUA', searchAccountSet: 'estados unidos', blockId: null, countryName: 'EUA' },
+    { key: 'brasil', patterns: ['brasil', 'brazil', 'br'], label: 'Brasil', searchAccountSet: 'brasil', blockId: null, countryName: 'Brasil' },
+    { key: 'mexico', patterns: ['mexico', 'mx'], label: 'México', blockId: null, countryName: 'México' },
+
+    // BLOCO-01 (Espanhol)
     { key: 'espanha', patterns: ['espanha', 'spain'], label: 'Espanha', blockId: 'BLOCO-01', countryName: 'Espanha' },
-    { key: 'polonia', patterns: ['polonia', 'poland'], label: 'Polônia', blockId: 'BLOCO-02', countryName: 'Polônia' },
-    { key: 'reino_unido', patterns: ['reino unido', 'uk', 'united kingdom'], label: 'Reino Unido', blockId: 'BLOCO-06', countryName: 'Reino Unido' },
-    { key: 'australia', patterns: ['australia'], label: 'Austrália', blockId: 'BLOCO-06', countryName: 'Austrália' },
-    { key: 'canada', patterns: ['canada'], label: 'Canadá', blockId: 'BLOCO-03', countryName: 'Canadá' },
-    { key: 'franca', patterns: ['franca', 'france'], label: 'França', blockId: 'BLOCO-03', countryName: 'França' },
+    { key: 'chile', patterns: ['chile'], label: 'Chile', blockId: 'BLOCO-01', countryName: 'Chile' },
+    { key: 'argentina', patterns: ['argentina'], label: 'Argentina', blockId: 'BLOCO-01', countryName: 'Argentina' },
+    { key: 'colombia', patterns: ['colombia'], label: 'Colômbia', blockId: 'BLOCO-01', countryName: 'Colômbia' },
+    { key: 'venezuela', patterns: ['venezuela'], label: 'Venezuela', blockId: 'BLOCO-01', countryName: 'Venezuela' },
+    { key: 'peru', patterns: ['peru'], label: 'Peru', blockId: 'BLOCO-01', countryName: 'Peru' },
+    { key: 'porto_rico', patterns: ['porto rico', 'puerto rico'], label: 'Porto Rico', blockId: 'BLOCO-01', countryName: 'Porto Rico' },
+    { key: 'costa_rica', patterns: ['costa rica'], label: 'Costa Rica', blockId: 'BLOCO-01', countryName: 'Costa Rica' },
+    { key: 'equador', patterns: ['equador', 'ecuador'], label: 'Equador', blockId: 'BLOCO-01', countryName: 'Equador' },
+    { key: 'honduras', patterns: ['honduras'], label: 'Honduras', blockId: 'BLOCO-01', countryName: 'Honduras' },
+    { key: 'panama', patterns: ['panama'], label: 'Panamá', blockId: 'BLOCO-01', countryName: 'Panamá' },
+    { key: 'nicaragua', patterns: ['nicaragua'], label: 'Nicarágua', blockId: 'BLOCO-01', countryName: 'Nicarágua' },
+    { key: 'el_salvador', patterns: ['el salvador'], label: 'El Salvador', blockId: 'BLOCO-01', countryName: 'El Salvador' },
+    { key: 'guatemala', patterns: ['guatemala'], label: 'Guatemala', blockId: 'BLOCO-01', countryName: 'Guatemala' },
+    { key: 'rep_dominicana', patterns: ['republica dominicana', 'rep dominicana', 'dominican republic'], label: 'República Dominicana', blockId: 'BLOCO-01', countryName: 'República Dominicana' },
+
+    // BLOCO-02 (Multi-idiomas)
+    { key: 'servia', patterns: ['servia', 'serbia'], label: 'Sérvia', blockId: 'BLOCO-02', countryName: 'Sérvia' },
     { key: 'italia', patterns: ['italia', 'italy'], label: 'Itália', blockId: 'BLOCO-02', countryName: 'Itália' },
     { key: 'alemanha', patterns: ['alemanha', 'germany'], label: 'Alemanha', blockId: 'BLOCO-02', countryName: 'Alemanha' },
-    { key: 'suica', patterns: ['suica', 'switzerland'], label: 'Suíça', blockId: 'BLOCO-02', countryName: 'Suíça' }
+    { key: 'suica', patterns: ['suica', 'switzerland'], label: 'Suíça', blockId: 'BLOCO-02', countryName: 'Suíça' },
+    { key: 'luxemburgo', patterns: ['luxemburgo', 'luxembourg'], label: 'Luxemburgo', blockId: 'BLOCO-02', countryName: 'Luxemburgo' },
+    { key: 'holanda', patterns: ['holanda', 'netherlands', 'paises baixos'], label: 'Holanda', blockId: 'BLOCO-02', countryName: 'Holanda' },
+    { key: 'belgica', patterns: ['belgica', 'belgium'], label: 'Bélgica', blockId: 'BLOCO-02', countryName: 'Bélgica' },
+    { key: 'romenia', patterns: ['romenia', 'romania'], label: 'Romênia', blockId: 'BLOCO-02', countryName: 'Romênia' },
+    { key: 'hungria', patterns: ['hungria', 'hungary'], label: 'Hungria', blockId: 'BLOCO-02', countryName: 'Hungria' },
+    { key: 'rep_tcheca', patterns: ['republica tcheca', 'tchequia', 'czech republic', 'czechia'], label: 'República Tcheca', blockId: 'BLOCO-02', countryName: 'República Tcheca' },
+    { key: 'eslovaquia', patterns: ['eslovaquia', 'slovakia'], label: 'Eslováquia', blockId: 'BLOCO-02', countryName: 'Eslováquia' },
+    { key: 'india', patterns: ['india'], label: 'Índia', blockId: 'BLOCO-02', countryName: 'Índia' },
+    { key: 'indonesia', patterns: ['indonesia'], label: 'Indonésia', blockId: 'BLOCO-02', countryName: 'Indonésia' },
+    { key: 'paquistao', patterns: ['paquistao', 'pakistan'], label: 'Paquistão', blockId: 'BLOCO-02', countryName: 'Paquistão' },
+    { key: 'polonia', patterns: ['polonia', 'poland'], label: 'Polônia', blockId: 'BLOCO-02', countryName: 'Polônia' },
+    { key: 'ucrania', patterns: ['ucrania', 'ukraine'], label: 'Ucrânia', blockId: 'BLOCO-02', countryName: 'Ucrânia' },
+    { key: 'filipinas', patterns: ['filipinas', 'philippines'], label: 'Filipinas', blockId: 'BLOCO-02', countryName: 'Filipinas' },
+
+    // BLOCO-03 (Francês)
+    { key: 'franca', patterns: ['franca', 'france'], label: 'França', blockId: 'BLOCO-03', countryName: 'França' },
+    { key: 'benin', patterns: ['benin'], label: 'Benin', blockId: 'BLOCO-03', countryName: 'Benin' },
+    { key: 'burkina_faso', patterns: ['burkina faso'], label: 'Burkina Faso', blockId: 'BLOCO-03', countryName: 'Burkina Faso' },
+    { key: 'rep_dem_congo', patterns: ['republica democratica do congo', 'rd congo'], label: 'República Democrática do Congo', blockId: 'BLOCO-03', countryName: 'República Democrática do Congo' },
+    { key: 'rep_congo', patterns: ['republica do congo', 'congo'], label: 'República do Congo', blockId: 'BLOCO-03', countryName: 'República do Congo' },
+    { key: 'costa_marfim', patterns: ['costa do marfim', 'ivory coast'], label: 'Costa do Marfim', blockId: 'BLOCO-03', countryName: 'Costa do Marfim' },
+    { key: 'gabao', patterns: ['gabao', 'gabon'], label: 'Gabão', blockId: 'BLOCO-03', countryName: 'Gabão' },
+    { key: 'guine', patterns: ['guine', 'guinea'], label: 'Guiné', blockId: 'BLOCO-03', countryName: 'Guiné' },
+    { key: 'mali', patterns: ['mali'], label: 'Mali', blockId: 'BLOCO-03', countryName: 'Mali' },
+    { key: 'senegal', patterns: ['senegal'], label: 'Senegal', blockId: 'BLOCO-03', countryName: 'Senegal' },
+    { key: 'togo', patterns: ['togo'], label: 'Togo', blockId: 'BLOCO-03', countryName: 'Togo' },
+    { key: 'burundi', patterns: ['burundi'], label: 'Burundi', blockId: 'BLOCO-03', countryName: 'Burundi' },
+    { key: 'camaroes', patterns: ['camaroes', 'cameroon'], label: 'Camarões', blockId: 'BLOCO-03', countryName: 'Camarões' },
+    { key: 'canada', patterns: ['canada'], label: 'Canadá', blockId: 'BLOCO-03', countryName: 'Canadá' },
+    { key: 'haiti', patterns: ['haiti'], label: 'Haiti', blockId: 'BLOCO-03', countryName: 'Haiti' },
+    { key: 'madagascar', patterns: ['madagascar'], label: 'Madagascar', blockId: 'BLOCO-03', countryName: 'Madagascar' },
+    { key: 'argelia', patterns: ['argelia', 'algeria'], label: 'Argélia', blockId: 'BLOCO-03', countryName: 'Argélia' },
+    { key: 'mauritania', patterns: ['mauritania'], label: 'Mauritânia', blockId: 'BLOCO-03', countryName: 'Mauritânia' },
+
+    // BLOCO-04 (Russo)
+    { key: 'cazaquistao', patterns: ['cazaquistao', 'kazakhstan'], label: 'Cazaquistão', blockId: 'BLOCO-04', countryName: 'Cazaquistão' },
+    { key: 'uzbequistao', patterns: ['uzbequistao', 'uzbekistan'], label: 'Uzbequistão', blockId: 'BLOCO-04', countryName: 'Uzbequistão' },
+    { key: 'belarus', patterns: ['belarus', 'bielorrussia'], label: 'Belarus', blockId: 'BLOCO-04', countryName: 'Belarus' },
+    { key: 'azerbaijao', patterns: ['azerbaijao', 'azerbaijan'], label: 'Azerbaijão', blockId: 'BLOCO-04', countryName: 'Azerbaijão' },
+    { key: 'tadjiquistao', patterns: ['tadjiquistao', 'tajikistan'], label: 'Tadjiquistão', blockId: 'BLOCO-04', countryName: 'Tadjiquistão' },
+    { key: 'quirguistao', patterns: ['quirguistao', 'kyrgyzstan'], label: 'Quirguistão', blockId: 'BLOCO-04', countryName: 'Quirguistão' },
+    { key: 'armenia', patterns: ['armenia'], label: 'Armênia', blockId: 'BLOCO-04', countryName: 'Armênia' },
+    { key: 'georgia', patterns: ['georgia'], label: 'Geórgia', blockId: 'BLOCO-04', countryName: 'Geórgia' },
+    { key: 'lituania', patterns: ['lituania', 'lithuania'], label: 'Lituânia', blockId: 'BLOCO-04', countryName: 'Lituânia' },
+
+    // BLOCO-05 (Árabe)
+    { key: 'egito', patterns: ['egito', 'egypt'], label: 'Egito', blockId: 'BLOCO-05', countryName: 'Egito' },
+    { key: 'marrocos', patterns: ['marrocos', 'morocco'], label: 'Marrocos', blockId: 'BLOCO-05', countryName: 'Marrocos' },
+    { key: 'libia', patterns: ['libia', 'libya'], label: 'Líbia', blockId: 'BLOCO-05', countryName: 'Líbia' },
+    { key: 'iraque', patterns: ['iraque', 'iraq'], label: 'Iraque', blockId: 'BLOCO-05', countryName: 'Iraque' },
+    { key: 'tunisia', patterns: ['tunisia'], label: 'Tunísia', blockId: 'BLOCO-05', countryName: 'Tunísia' },
+    { key: 'palestina', patterns: ['palestina', 'palestine'], label: 'Palestina', blockId: 'BLOCO-05', countryName: 'Palestina' },
+    { key: 'iemen', patterns: ['iemen', 'yemen'], label: 'Iêmen', blockId: 'BLOCO-05', countryName: 'Iêmen' },
+    { key: 'jordania', patterns: ['jordania', 'jordan'], label: 'Jordânia', blockId: 'BLOCO-05', countryName: 'Jordânia' },
+
+    // BLOCO-06 (Inglês)
+    { key: 'irlanda', patterns: ['irlanda', 'ireland'], label: 'Irlanda', blockId: 'BLOCO-06', countryName: 'Irlanda' },
+    { key: 'africa_do_sul', patterns: ['africa do sul', 'south africa'], label: 'África do Sul', blockId: 'BLOCO-06', countryName: 'África do Sul' },
+    { key: 'reino_unido', patterns: ['reino unido', 'uk', 'united kingdom'], label: 'Reino Unido', blockId: 'BLOCO-06', countryName: 'Reino Unido' },
+    { key: 'emirados_arabes', patterns: ['emirados arabes unidos', 'emirados arabes', 'uae', 'united arab emirates'], label: 'Emirados Árabes Unidos', blockId: 'BLOCO-06', countryName: 'Emirados Árabes Unidos' },
+    { key: 'nova_zelandia', patterns: ['nova zelandia', 'new zealand'], label: 'Nova Zelândia', blockId: 'BLOCO-06', countryName: 'Nova Zelândia' },
+    { key: 'australia', patterns: ['australia'], label: 'Austrália', blockId: 'BLOCO-06', countryName: 'Austrália' },
+    { key: 'nigeria', patterns: ['nigeria'], label: 'Nigéria', blockId: 'BLOCO-06', countryName: 'Nigéria' },
+    { key: 'jamaica', patterns: ['jamaica'], label: 'Jamaica', blockId: 'BLOCO-06', countryName: 'Jamaica' },
+    { key: 'singapura', patterns: ['singapura', 'singapore'], label: 'Singapura', blockId: 'BLOCO-06', countryName: 'Singapura' }
 ];
 
 function parseDupTaskActionSpec(rawAction) {
@@ -128,10 +212,10 @@ function parseDupTaskActionSpec(rawAction) {
     const hasBloco = /\bbloco\b/.test(norm);
 
     let countriesCount = 0;
-    const countMatch = norm.match(/\b(\d+)\s*paises\b|\b(\d+)\s*pais\b/);
+    const countMatch = norm.match(/(?:^|[\s,;|+])\+?(\d+)\s*paises\b|(?:^|[\s,;|+])\+?(\d+)\s*pais\b/);
     if (countMatch) {
         countriesCount = parseInt(countMatch[1] || countMatch[2], 10) || 0;
-    } else if (/^\s*paises\s*$/i.test(norm) || /(?:^|[,;\-\s])paises(?=$|[,;])/.test(norm)) {
+    } else if (/^\s*paises\s*$/i.test(norm) || /(?:^|[,;\-\s|])paises(?=$|[,;|])/.test(norm)) {
         countriesCount = 5;
     }
 
@@ -145,22 +229,23 @@ function parseDupTaskActionSpec(rawAction) {
     }
 
     const extraCopies = [];
-    const segments = raw.split(/[,;]+|\be\b(?=\s*\d+\s*c[oó]pia)/i).map(s => s.trim()).filter(Boolean);
+    const segments = raw.split(/[,;]+|\s+\+\s+|\be\b(?=\s*\d+\s*(?:c[oó]pias?|x)\b)/i).map(s => s.trim()).filter(Boolean);
     segments.forEach(seg => {
         const sNorm = _dqNorm(seg);
-        const cpM = sNorm.match(/(\d+)\s*copias?\b(.*)/);
+        const cpM = sNorm.match(/(\d+)\s*(?:copias?\b|x\b)\s*(.*)/);
         if (!cpM) return;
         const copyCount = parseInt(cpM[1], 10) || 1;
-        const restNorm = cpM[2] || sNorm;
+        const restNorm = (cpM[2] || sNorm).replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
         const matchedCountries = [];
         KNOWN_QUEUE_COUNTRY_REFS.forEach(ref => {
-            if (ref.key === 'eua' && (matchedCountries.some(c => c.key === 'eua_ing' || c.key === 'eua_esp'))) return;
-            if (ref.patterns.some(pat => new RegExp(`\\b${pat}\\b`, 'i').test(restNorm))) {
+            if (ref.key === 'eua' && matchedCountries.some(c => c.key === 'eua_ing' || c.key === 'eua_esp')) return;
+            if (ref.key === 'rep_congo' && matchedCountries.some(c => c.key === 'rep_dem_congo')) return;
+            if (ref.patterns.some(pat => new RegExp(`(?:^|[^a-z0-9])${pat}(?:$|[^a-z0-9])`, 'i').test(restNorm))) {
                 matchedCountries.push(ref);
             }
         });
         const utmMatches = seg.match(/utm[\s\-_]*\d+(?:\s*(?:e|,)\s*\d+)?/gi) || [];
-        const activeCountriesFlag = /cada pais ativo|paises na utm|dos paises/.test(restNorm);
+        const activeCountriesFlag = /cada pais ativo|paises ativos|paises na utm|dos paises/.test(restNorm);
         extraCopies.push({
             raw: seg,
             count: copyCount,
@@ -184,7 +269,7 @@ function parseDupTaskActionSpec(rawAction) {
 }
 
 function normalizeSiteKey(siteName) {
-    const n = _dqNorm(siteName).replace(/\s+/g, '');
+    const n = _dqNorm(siteName).replace(/\s+/g, '').replace(/^\[|\]$/g, '');
     if (!n) return 'geral';
     if (n.includes('twodcompany')) return n.includes('blog') ? 'blog.twodcompany' : 'twodcompany';
     if (n.includes('app.simplificando')) return 'app.simplificando';
@@ -192,18 +277,101 @@ function normalizeSiteKey(siteName) {
     if (n.includes('ai.simplificando')) return 'ai.simplificando';
     if (n.includes('kiuvix')) return 'kiuvix';
     if (n.includes('blingalax')) return 'blog.blingalax';
+    if (n.includes('f4rol')) return 'f4rol';
+    if (n.includes('kiocom')) return 'kiocom';
+    if (n.includes('thehatsune')) return 'thehatsune';
     return n;
 }
 
+function extractCleanSiteHeaderLabel(rawText) {
+    let clean = String(rawText || '').trim();
+    if (/^\[.+\]$/.test(clean)) clean = clean.slice(1, -1).trim();
+    clean = clean.replace(/^#{1,4}\s+/, '').replace(/^@site\s+/i, '').trim();
+    return clean;
+}
+
 function isLikelySiteHeaderLine(txt, pObj) {
-    const clean = String(txt || '').trim();
-    if (!clean) return false;
-    if (/^\d{2,7}\s+\d{1,3}\s*[-–—:]/.test(clean)) return false;
+    const raw = String(txt || '').trim();
+    if (!raw) return false;
+    if (raw.includes('|')) return false;
+    if (/^\d{2,7}\s+\d{1,3}\s*[-–—:]/.test(raw)) return false;
+    if (/^\[.+\]$/.test(raw) || /^@site\s+/i.test(raw) || /^#{1,4}\s+[a-z]/i.test(raw)) return true;
     if (pObj?.is_orange) return true;
-    const norm = _dqNorm(clean);
-    if (/^(ai|app|hub|blog)\.[a-z0-9.-]+$/i.test(clean)) return true;
-    if (/^(twodcompany|kiuvix|blingalax|simplificando|f4rol|kiocom|thehatsune)(\s|$)/i.test(norm) && !/\d/.test(norm)) return true;
+    const norm = _dqNorm(raw);
+    if (/^(ai|app|hub|blog)\.[a-z0-9.-]+$/i.test(raw)) return true;
+    if (/^(twodcompany|kiuvix|blingalax|simplificando|f4rol|kiocom|thehatsune)(?:\.[a-z.]+)?(\s|$)/i.test(norm) && !/\d{2,}/.test(norm)) return true;
     return false;
+}
+
+function normalizeCampaignTargetLabel(rawTarget) {
+    const t = String(rawTarget || '').trim();
+    if (!t) return '';
+    const utmM = t.match(/^utm[\s\-_]*(\d+)?$/i);
+    if (utmM) return utmM[1] !== undefined ? `UTM-${utmM[1]}` : 'UTM';
+    const postM = t.match(/^post\s*id(?:\s*[-_]\s*(\d+))?$/i);
+    if (postM) return postM[1] !== undefined ? `PostID-${postM[1]}` : 'PostID';
+    return '';
+}
+
+function parseCleanPipeTaskLine(text) {
+    if (!text || !text.includes('|')) return null;
+    let clean = String(text).trim();
+    let markedDone = false;
+    const donePrefix = clean.match(/^(?:\[x\]|✅|✔)\s*(.+)$/i);
+    if (donePrefix) {
+        markedDone = true;
+        clean = donePrefix[1].trim();
+    }
+
+    const parts = clean.split('|').map(p => p.trim()).filter(Boolean);
+    if (parts.length < 3) return null;
+
+    const postM = parts[0].match(/^#?(\d{2,7})$/);
+    if (!postM) return null;
+    const postId = postM[1];
+
+    const accPart = parts[1];
+    const accNumM = accPart.match(/(?:conta\s*)?#?0?(\d{1,3})\b/i);
+    const hintM = accPart.match(/\(([^)]+)\)/);
+    let accountHint = hintM ? hintM[1].trim() : '';
+    if (!accountHint && /^[A-Z]{2,5}-[A-Za-z0-9._-]+-\d{1,3}$/i.test(accPart)) {
+        accountHint = accPart;
+    }
+    const accountNum = accNumM ? parseInt(accNumM[1], 10) : (accountHint.match(/-0?(\d{1,3})$/) ? parseInt(accountHint.match(/-0?(\d{1,3})$/)[1], 10) : 0);
+    if (!accountNum) return null;
+
+    let idx = 2;
+    let campaignTarget = '';
+    const targetCandidate = normalizeCampaignTargetLabel(parts[idx]);
+    if (targetCandidate) {
+        campaignTarget = targetCandidate;
+        idx++;
+    }
+
+    let niche = '';
+    const actionParts = [];
+    for (let i = idx; i < parts.length; i++) {
+        const seg = parts[i];
+        const nicheM = seg.match(/^nicho\s*:\s*(.+)$/i);
+        if (nicheM) {
+            niche = nicheM[1].trim();
+        } else if (seg) {
+            actionParts.push(seg);
+        }
+    }
+
+    const rawAction = actionParts.join('; ').trim();
+    if (!rawAction) return null;
+
+    return {
+        postId,
+        accountNum,
+        accountHint,
+        campaignTarget,
+        niche,
+        rawAction,
+        markedDone
+    };
 }
 
 function parseDupQueueParagraphs(paragraphs, sourceLabel = '') {
@@ -217,20 +385,46 @@ function parseDupQueueParagraphs(paragraphs, sourceLabel = '') {
         if (!text) return;
 
         if (isLikelySiteHeaderLine(text, pObj)) {
-            currentSite = text;
-            currentSiteKey = normalizeSiteKey(text);
+            currentSite = extractCleanSiteHeaderLabel(text);
+            currentSiteKey = normalizeSiteKey(currentSite);
             sitesSet.add(currentSite);
             return;
         }
 
-        const taskM = text.match(/^\s*(\d{2,7})\s+(\d{1,3})\s*[-–—:]\s*(.+)$/);
+        const pipeParsed = parseCleanPipeTaskLine(text);
+        if (pipeParsed) {
+            const actionSpec = parseDupTaskActionSpec(pipeParsed.rawAction);
+            const done = Boolean(pObj?.is_green || pipeParsed.markedDone);
+            sitesSet.add(currentSite);
+            tasks.push({
+                id: `dq_${idx}_${pipeParsed.postId}_${pipeParsed.accountNum}_${pipeParsed.campaignTarget || 'any'}`,
+                site: currentSite,
+                siteKey: currentSiteKey,
+                postId: pipeParsed.postId,
+                accountNum: pipeParsed.accountNum,
+                accountNumPad: String(pipeParsed.accountNum).padStart(2, '0'),
+                accountHint: pipeParsed.accountHint || '',
+                campaignTarget: pipeParsed.campaignTarget || '',
+                niche: pipeParsed.niche || '',
+                rawText: text,
+                rawAction: pipeParsed.rawAction,
+                actionSpec,
+                done,
+                autoGreen: Boolean(pObj?.is_green),
+                orderIdx: tasks.length
+            });
+            return;
+        }
+
+        const taskM = text.match(/^\s*(?:(?:\[x\]|✅|✔)\s*)?(\d{2,7})\s+(\d{1,3})\s*[-–—:]\s*(.+)$/);
         if (!taskM) return;
 
+        const markedDone = /^(?:\[x\]|✅|✔)/.test(text.trim());
         const postId = taskM[1];
         const accountNum = parseInt(taskM[2], 10);
         const rawAction = taskM[3].trim();
         const actionSpec = parseDupTaskActionSpec(rawAction);
-        const done = Boolean(pObj?.is_green);
+        const done = Boolean(pObj?.is_green || markedDone);
 
         sitesSet.add(currentSite);
         tasks.push({
@@ -240,11 +434,14 @@ function parseDupQueueParagraphs(paragraphs, sourceLabel = '') {
             postId,
             accountNum,
             accountNumPad: String(accountNum).padStart(2, '0'),
+            accountHint: '',
+            campaignTarget: '',
+            niche: '',
             rawText: text,
             rawAction,
             actionSpec,
             done,
-            autoGreen: done,
+            autoGreen: Boolean(pObj?.is_green),
             orderIdx: tasks.length
         });
     });
@@ -294,6 +491,9 @@ function getSiteSearchTokens(siteKey) {
     if (k === 'ai.simplificando') return { required: ['ai', 'simplificando'], fallback: ['simplificando'], exclude: [] };
     if (k === 'kiuvix') return { required: ['kiuvix'], fallback: [], exclude: [] };
     if (k === 'blog.blingalax') return { required: ['blingalax'], fallback: ['bling'], exclude: [] };
+    if (k === 'f4rol') return { required: ['f4rol'], fallback: ['farol'], exclude: [] };
+    if (k === 'kiocom') return { required: ['kiocom'], fallback: [], exclude: [] };
+    if (k === 'thehatsune') return { required: ['thehatsune'], fallback: ['hatsune'], exclude: [] };
     return { required: [_dqNorm(k).split('.')[0]], fallback: [], exclude: [] };
 }
 
@@ -305,6 +505,9 @@ function findMetaAccountForQueueTask(task, accountsList = null) {
     const numPad = task.accountNumPad || String(task.accountNum).padStart(2, '0');
     const tokens = getSiteSearchTokens(task.siteKey || task.site);
     const numRe = new RegExp(`(?:^|[-_\\s#])0?${numInt}(?:$|[-_\\s\\]])`);
+    const hintNorm = _dqNorm(task.accountHint || '');
+    const hintBmM = hintNorm.match(/^([a-z]{2,5})[-_\s]/);
+    const hintBm = hintBmM ? hintBmM[1] : '';
 
     let best = null;
     let bestScore = -1;
@@ -316,7 +519,9 @@ function findMetaAccountForQueueTask(task, accountsList = null) {
         if (!hasNum) return;
 
         let score = 0;
-        if (tokens.required.every(t => normName.includes(t))) {
+        if (hintNorm && normName === hintNorm) {
+            score += 300;
+        } else if (tokens.required.every(t => normName.includes(t))) {
             score += 100;
         } else if (tokens.fallback.length > 0 && tokens.fallback.some(t => normName.includes(t))) {
             score += 45;
@@ -324,6 +529,9 @@ function findMetaAccountForQueueTask(task, accountsList = null) {
             return;
         }
 
+        if (hintBm && (normName.startsWith(`${hintBm}-`) || normName.includes(` ${hintBm}-`))) {
+            score += 80;
+        }
         if (tokens.exclude.some(ex => normName.includes(ex))) {
             score -= 60;
         }
@@ -374,7 +582,7 @@ function applyParsedQueueResult(parsed, resetFilters = true) {
     const doneN = dupQueueState.tasks.filter(t => t.done).length;
     const pendingN = total - doneN;
     if (total === 0) {
-        setDupQueueStatusMsg('⚠️ Nenhuma linha no formato <code>PostID Conta - tarefa</code> foi encontrada. Ex: <code>24572 1 - 5 países</code>.', 'warn');
+        setDupQueueStatusMsg('⚠️ Nenhuma linha válida encontrada. Formatos aceitos: <code>2494 | Conta 01 | UTM-1 | bloco</code> ou legado <code>24572 1 - 5 países</code>.', 'warn');
     } else {
         setDupQueueStatusMsg(`✅ Fila carregada (${_dqEsc(dupQueueState.sourceLabel)}): <strong>${pendingN} pendente(s)</strong> e <strong>${doneN} já feito(s) em verde</strong>.`, 'success');
     }
@@ -436,7 +644,7 @@ function renderDupQueueList() {
         if (dupQueueState.hideDone && t.done) return false;
         if (dupQueueState.siteFilter !== 'all' && t.site !== dupQueueState.siteFilter) return false;
         if (qNorm) {
-            const hay = _dqNorm(`${t.site} ${t.postId} ${t.accountNumPad} ${t.rawAction}`);
+            const hay = _dqNorm(`${t.site} ${t.postId} ${t.accountNumPad} ${t.accountHint || ''} ${t.campaignTarget || ''} ${t.niche || ''} ${t.rawAction}`);
             if (!hay.includes(qNorm)) return false;
         }
         return true;
@@ -450,6 +658,15 @@ function renderDupQueueList() {
     listEl.innerHTML = filtered.map(task => {
         const matchedAcc = findMetaAccountForQueueTask(task);
         const isActive = dupQueueState.activeTaskId === task.id;
+        const targetBadge = task.campaignTarget
+            ? `<span class="dup-queue-target-pill ${/^utm/i.test(task.campaignTarget) ? 'is-utm' : 'is-postid'}">${/^utm/i.test(task.campaignTarget) ? '🏷️' : '🎯'} ${_dqEsc(task.campaignTarget)}</span>`
+            : '';
+        const nicheBadge = task.niche
+            ? `<span class="dup-queue-niche-pill">${_dqEsc(task.niche)}</span>`
+            : '';
+        const accLabel = task.accountHint
+            ? `Conta ${_dqEsc(task.accountNumPad)} (${_dqEsc(task.accountHint)})`
+            : `Conta ${_dqEsc(task.accountNumPad)}`;
         const accBadge = matchedAcc
             ? `<span class="studio-mini-badge ok" title="${_dqEsc(matchedAcc.name)} (${_dqEsc(matchedAcc.id)})">🟢 ${_dqEsc(matchedAcc.name)}</span>`
             : `<span class="studio-mini-badge muted" title="Esta conta/BM não apareceu no token atual da Meta API">⚠️ BM/Conta #${_dqEsc(task.accountNumPad)} não conectada</span>`;
@@ -466,7 +683,9 @@ function renderDupQueueList() {
                     <div class="dup-queue-top">
                         <span class="dup-queue-site-pill">${_dqEsc(task.site)}</span>
                         <strong class="dup-queue-postid">Post ${_dqEsc(task.postId)}</strong>
-                        <span class="dup-queue-acc-num">Conta ${_dqEsc(task.accountNumPad)}</span>
+                        ${targetBadge}
+                        <span class="dup-queue-acc-num">${accLabel}</span>
+                        ${nicheBadge}
                         ${accBadge}
                     </div>
                     <div class="dup-queue-action-txt">${_dqEsc(task.rawAction)}</div>
@@ -569,7 +788,14 @@ function handleDupQueuePasteFromClipboard(e) {
         const pasteEl = document.getElementById('dup-queue-paste-box');
         if (pasteEl) pasteEl.value = plain || '';
         const paragraphs = extractParagraphsFromGoogleDocsHtml(html);
-        const parsed = parseDupQueueParagraphs(paragraphs, 'Colado do Google Docs');
+        let parsed = parseDupQueueParagraphs(paragraphs, 'Colado do Google Docs');
+        if (plain) {
+            const plainParagraphs = plain.split(/\r?\n/).map(line => ({ text: line.trim(), is_green: false, is_orange: false })).filter(p => p.text);
+            const plainParsed = parseDupQueueParagraphs(plainParagraphs, 'Texto colado');
+            if (plainParsed.tasks.length > parsed.tasks.length) {
+                parsed = plainParsed;
+            }
+        }
         if (parsed.tasks.length > 0) {
             applyParsedQueueResult(parsed, true);
             return;
@@ -780,11 +1006,16 @@ function renderActiveQueueBanner(task, prepMeta = null) {
         ? `<div style="margin-top:6px; font-size:12px; color:#34d399; font-weight:600;">${_dqEsc(prepMeta.reactivateResult)}</div>`
         : '';
 
+    const bannerTarget = task.campaignTarget
+        ? `<span class="dup-queue-target-pill ${/^utm/i.test(task.campaignTarget) ? 'is-utm' : 'is-postid'}">${/^utm/i.test(task.campaignTarget) ? '🏷️' : '🎯'} ${_dqEsc(task.campaignTarget)}</span>`
+        : '';
+
     banner.innerHTML = `
         <div class="dup-queue-banner-head">
             <div>
                 <span class="dup-queue-site-pill">${_dqEsc(task.site)}</span>
                 <strong>Tarefa Ativa: Post ${_dqEsc(task.postId)} (Conta ${_dqEsc(task.accountNumPad)})</strong>
+                ${bannerTarget}
                 <span style="color:#cbd5e1;"> — ${_dqEsc(task.rawAction)}</span>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
@@ -801,33 +1032,73 @@ function renderActiveQueueBanner(task, prepMeta = null) {
     `;
 }
 
-async function findAndSelectCampaignByPostId(accountId, postId, accountNum) {
+function scoreCampaignForQueueTarget(camp, campaignTarget = '') {
+    const name = String(camp?.name || '');
+    const target = String(campaignTarget || '').trim();
+    let score = camp?.status === 'ACTIVE' ? 50 : 0;
+    if (!target) return score;
+
+    const utmM = target.match(/^utm[\s\-_]*(\d+)?$/i);
+    if (utmM) {
+        const num = utmM[1];
+        if (num !== undefined) {
+            const numInt = String(parseInt(num, 10));
+            const numPad = numInt.padStart(2, '0');
+            const exactUtmRe = new RegExp(`(?:^|[^a-z0-9])utm[\\s\\-_]*0?(?:${numInt}|${numPad})(?:$|[^0-9])`, 'i');
+            if (exactUtmRe.test(name)) score += 500;
+            else if (/\butm\b/i.test(name)) score += 40;
+            else score -= 120;
+        } else if (/\butm\b/i.test(name)) {
+            score += 200;
+        }
+        return score;
+    }
+
+    if (/^post\s*id/i.test(target)) {
+        const postM = target.match(/(\d+)$/);
+        if (postM) {
+            const numInt = String(parseInt(postM[1], 10));
+            const exactPostRe = new RegExp(`(?:^|[^a-z0-9])post\\s*id[\\s\\-_]*0?${numInt}(?:$|[^0-9])`, 'i');
+            if (exactPostRe.test(name)) score += 500;
+        }
+        if (/\bpost\s*id(?:\s*[-_]\s*\d+)?\b/i.test(name)) score += 300;
+        else if (!/\butm\b/i.test(name)) score += 100;
+        else score -= 120;
+    }
+    return score;
+}
+
+async function findAndSelectCampaignByPostId(accountId, postId, accountNum, campaignTarget = '') {
     const campRegex = new RegExp(`(?:^|[^0-9])${postId}(?:$|[^0-9])`);
-    const findInList = (list) => {
+    const rankMatches = (list) => {
         const matches = (list || []).filter(c => campRegex.test(c?.name || ''));
-        if (matches.length === 0) return null;
-        matches.sort((a, b) => (a.status === 'ACTIVE' ? -1 : 1) - (b.status === 'ACTIVE' ? -1 : 1));
-        return matches[0];
+        if (matches.length === 0) return [];
+        return [...matches].sort((a, b) => scoreCampaignForQueueTarget(b, campaignTarget) - scoreCampaignForQueueTarget(a, campaignTarget));
     };
 
-    let targetCamp = findInList(metaState.campaigns || []);
-    if (!targetCamp && accountId) {
+    let ranked = rankMatches(metaState.campaigns || []);
+    const needsRemoteRefresh = ranked.length === 0 || (
+        campaignTarget && scoreCampaignForQueueTarget(ranked[0], campaignTarget) < 250
+    );
+
+    if (needsRemoteRefresh && accountId) {
         const filtering = JSON.stringify([{ field: 'name', operator: 'CONTAIN', value: String(postId) }]);
         const data = await metaGraphGet(`/${META_GRAPH_VERSION}/${accountId}/campaigns?fields=id,name,status,objective&filtering=${encodeURIComponent(filtering)}&limit=50`);
         const remoteList = Array.isArray(data?.data) ? data.data : [];
         if (remoteList.length > 0) {
             const existingIds = new Set((metaState.campaigns || []).map(c => c.id));
             remoteList.forEach(rc => { if (!existingIds.has(rc.id)) metaState.campaigns.push(rc); });
-            targetCamp = findInList(remoteList);
+            ranked = rankMatches(metaState.campaigns || []);
         }
     }
 
+    const targetCamp = ranked[0] || null;
     if (!targetCamp) return null;
 
     const searchInput = document.getElementById('search-meta-campaign');
     const selectCamp = document.getElementById('select-meta-campaign');
     if (searchInput) searchInput.value = String(postId);
-    renderMetaCampaignOptions([targetCamp, ...(metaState.campaigns || []).filter(c => c.id !== targetCamp.id && campRegex.test(c.name || ''))], false);
+    renderMetaCampaignOptions(ranked, false);
     if (selectCamp) {
         selectCamp.value = targetCamp.id;
     }
@@ -858,7 +1129,7 @@ async function prepareDupQueueTask(taskId) {
     dupQueueState.activeTaskId = taskId;
     saveDupQueueState();
     renderDupQueueList();
-    setDupQueueStatusMsg(`⏳ Preparando <strong>${_dqEsc(task.site)} • Conta ${_dqEsc(task.accountNumPad)} • Post ${_dqEsc(task.postId)}</strong>...`, 'info');
+    setDupQueueStatusMsg(`⏳ Preparando <strong>${_dqEsc(task.site)} • Conta ${_dqEsc(task.accountNumPad)} • Post ${_dqEsc(task.postId)}${task.campaignTarget ? ` (${_dqEsc(task.campaignTarget)})` : ''}</strong>...`, 'info');
 
     try {
         const selectAcc = document.getElementById('select-meta-account');
@@ -869,7 +1140,7 @@ async function prepareDupQueueTask(taskId) {
             await onMetaAccountSelected();
         }
 
-        const camp = await findAndSelectCampaignByPostId(matchedAcc.id, task.postId, task.accountNum);
+        const camp = await findAndSelectCampaignByPostId(matchedAcc.id, task.postId, task.accountNum, task.campaignTarget || '');
         if (!camp) {
             setDupQueueStatusMsg(
                 `❌ Campanha com Post ID <strong>${_dqEsc(task.postId)}</strong> não encontrada na conta <strong>${_dqEsc(matchedAcc.name)}</strong>.`,
@@ -916,6 +1187,112 @@ async function prepareDupQueueTask(taskId) {
     }
 }
 
+function serializeDupQueueTasksToCleanText(tasks) {
+    const groups = new Map();
+    (tasks || []).forEach(t => {
+        const site = t.site || 'Geral';
+        if (!groups.has(site)) groups.set(site, []);
+        groups.get(site).push(t);
+    });
+    const blocks = [];
+    groups.forEach((items, site) => {
+        const lines = [`[${site}]`];
+        items.forEach(t => {
+            const prefix = t.done ? '✅ ' : '';
+            const acc = t.accountHint ? `Conta ${t.accountNumPad} (${t.accountHint})` : `Conta ${t.accountNumPad}`;
+            const target = t.campaignTarget || 'PostID';
+            const nichePart = t.niche ? ` | Nicho: ${t.niche}` : '';
+            lines.push(`${prefix}${t.postId} | ${acc} | ${target} | ${t.rawAction}${nichePart}`);
+        });
+        blocks.push(lines.join('\n'));
+    });
+    return blocks.join('\n\n');
+}
+
+function importDupQueueFromExternal(payload = {}) {
+    const rawText = String(payload.text || '').trim();
+    if (!rawText) return { success: false, count: 0 };
+
+    const mode = payload.mode === 'merge' ? 'merge' : 'replace';
+    const sourceLabel = payload.sourceLabel || 'Extensão FUN Digital';
+    const paragraphs = rawText.split(/\r?\n/).map(line => ({ text: line.trim(), is_green: false, is_orange: false })).filter(p => p.text);
+    const parsed = parseDupQueueParagraphs(paragraphs, sourceLabel);
+    if (!parsed.tasks || parsed.tasks.length === 0) {
+        return { success: false, count: 0 };
+    }
+
+    if (mode === 'merge' && Array.isArray(dupQueueState.tasks) && dupQueueState.tasks.length > 0) {
+        const merged = dupQueueState.tasks.map(t => ({ ...t }));
+        const keyOf = (t) => `${t.siteKey || normalizeSiteKey(t.site)}|${t.postId}|${t.accountNum}|${(t.campaignTarget || '').toUpperCase()}`;
+        const indexByKey = new Map();
+        merged.forEach((t, i) => indexByKey.set(keyOf(t), i));
+
+        parsed.tasks.forEach(nt => {
+            const k = keyOf(nt);
+            if (indexByKey.has(k)) {
+                const idx = indexByKey.get(k);
+                const prev = merged[idx];
+                const combinedParts = [prev.rawAction, nt.rawAction].join('; ').split(/\s*[;,]\s*/).filter(Boolean);
+                const uniqueActions = Array.from(new Set(combinedParts));
+                const nextRawAction = uniqueActions.join('; ');
+                merged[idx] = {
+                    ...prev,
+                    accountHint: nt.accountHint || prev.accountHint,
+                    niche: nt.niche || prev.niche,
+                    rawAction: nextRawAction,
+                    actionSpec: parseDupTaskActionSpec(nextRawAction),
+                    done: false
+                };
+            } else {
+                indexByKey.set(k, merged.length);
+                merged.push({ ...nt, orderIdx: merged.length });
+            }
+        });
+
+        const sites = Array.from(new Set(merged.map(t => t.site).filter(Boolean)));
+        applyParsedQueueResult({ tasks: merged, sites, sourceLabel }, false);
+    } else {
+        applyParsedQueueResult(parsed, true);
+    }
+
+    const pasteEl = document.getElementById('dup-queue-paste-box');
+    if (pasteEl) {
+        pasteEl.value = serializeDupQueueTasksToCleanText(dupQueueState.tasks);
+    }
+
+    if (dupQueueState.collapsed) {
+        dupQueueState.collapsed = false;
+        document.getElementById('dup-queue-body')?.classList.remove('twod-hidden');
+        const btn = document.getElementById('btn-dup-queue-toggle');
+        if (btn) btn.textContent = 'Recolher';
+    }
+
+    if (payload.autoSwitchTab !== false) {
+        const appContainer = document.getElementById('app-container');
+        if (appContainer && !appContainer.classList.contains('twod-hidden') && typeof window.switchTab === 'function') {
+            window.switchTab('duplicador');
+            document.getElementById('dup-queue-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+            try { localStorage.setItem('twod_active_tab', 'duplicador'); } catch (_) { }
+        }
+    }
+
+    return { success: true, count: dupQueueState.tasks.length };
+}
+
+function handleExternalDupQueueMessage(event) {
+    if (event.source !== window || !event.data || typeof event.data !== 'object') return;
+    if (event.data.source === 'twod-fun-ext' && event.data.type === 'TWOD_DUP_QUEUE_IMPORT') {
+        const res = importDupQueueFromExternal(event.data.payload || {});
+        window.postMessage({
+            source: 'twod-hub-page',
+            type: 'TWOD_DUP_QUEUE_ACK',
+            requestId: event.data.requestId || '',
+            result: res
+        }, window.location.origin);
+    }
+}
+
 function initDupQueueModule() {
     loadDupQueueState();
     populateDupQueueSiteFilter();
@@ -924,6 +1301,10 @@ function initDupQueueModule() {
     if (pasteEl && !pasteEl.dataset.pasteBound) {
         pasteEl.dataset.pasteBound = '1';
         pasteEl.addEventListener('paste', handleDupQueuePasteFromClipboard);
+    }
+    if (!window.__twodDupQueueMsgBound) {
+        window.__twodDupQueueMsgBound = true;
+        window.addEventListener('message', handleExternalDupQueueMessage);
     }
 }
 
@@ -940,9 +1321,12 @@ window.jumpQueueCountryReference = jumpQueueCountryReference;
 window.reactivatePausedAdSetsFromQueue = reactivatePausedAdSetsFromQueue;
 window.renderDupQueueList = renderDupQueueList;
 window.parseDupQueueParagraphs = parseDupQueueParagraphs;
+window.parseDupTaskActionSpec = parseDupTaskActionSpec;
 window.extractParagraphsFromGoogleDocsHtml = extractParagraphsFromGoogleDocsHtml;
 window.findMetaAccountForQueueTask = findMetaAccountForQueueTask;
 window.rankAndSelectNCountries = rankAndSelectNCountries;
+window.importDupQueueFromExternal = importDupQueueFromExternal;
+window.serializeDupQueueTasksToCleanText = serializeDupQueueTasksToCleanText;
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initDupQueueModule);
