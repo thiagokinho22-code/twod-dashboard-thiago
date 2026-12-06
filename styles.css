@@ -4370,6 +4370,51 @@ body {
     align-items: center;
 }
 
+.dup-queue-wiz-compare-grid {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 12px;
+}
+
+.dup-queue-wiz-preview-thumbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    max-height: 210px;
+    overflow-y: auto;
+    padding: 4px 2px;
+}
+
+.dup-queue-wiz-fb-card {
+    width: 112px;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(15, 23, 42, 0.7);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    text-align: center;
+}
+
+.dup-queue-wiz-fb-card img {
+    width: 96px;
+    height: 96px;
+    object-fit: cover;
+    border-radius: 6px;
+}
+
+.dup-queue-wiz-fb-card .creative-thumb-title {
+    font-size: 11px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 @media (max-width: 768px) {
     .header-meta-hover-card {
         left: 0;

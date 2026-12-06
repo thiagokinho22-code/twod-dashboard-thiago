@@ -4869,10 +4869,10 @@ async function loadCampaignCreativeLinks() {
 }
 
 // Salva o vínculo de uma campanha com um pacote de criativo
-async function linkCampaignToPack(campaignId, pack) {
+async function linkCampaignToPack(campaignId, pack, opts = {}) {
     if (!campaignId || !pack) return;
     const campObj = (metaState.campaigns || []).find(c => c.id === campaignId);
-    const campName = campObj ? campObj.name : campaignId;
+    const campName = opts.campaignName || (campObj ? campObj.name : campaignId);
     const nicheSlug = extractNicheFromCampaign(campName);
 
     loadedNichePacksMap[pack.pack_id || pack.name] = pack;
@@ -4886,7 +4886,7 @@ async function linkCampaignToPack(campaignId, pack) {
         folder_name: pack.folder_name || pack.name,
         block: pack.block || '',
         niche_slug: nicheSlug,
-        account_id: metaState.selectedAccountId,
+        account_id: opts.accountId || metaState.selectedAccountId,
         thumbs: pack.sample_thumbs || [],
         languages: pack.languages || []
     };
@@ -4907,10 +4907,12 @@ async function linkCampaignToPack(campaignId, pack) {
         console.warn('Erro ao salvar vínculo no servidor (salvo em localStorage):', e);
     }
 
-    renderCampaignCreativeLinkBadge();
-    renderBlockNav();
-    renderCountriesGrid();
-    updateDuplicatorLanguageNotice();
+    if (String(metaState.selectedCampaignId) === String(campaignId)) {
+        renderCampaignCreativeLinkBadge();
+        renderBlockNav();
+        renderCountriesGrid();
+        updateDuplicatorLanguageNotice();
+    }
 }
 
 // Remove o vínculo da campanha
@@ -5866,6 +5868,74 @@ async function rescueBaseAdWithPage({
     };
 }
 
+async function fetchAdSetCreativePreviewItems(adsetId, accountId = '') {
+    if (!adsetId) return { hydratedAds: [], previewItems: [], hasFlexibleExpansion: false };
+    const accId = accountId || metaState.selectedAccountId || '';
+    const hydratedAds = await hydrateAdSetAdsWithCreatives(adsetId);
+    const previewItems = [];
+    let hasFlexibleExpansion = false;
+    if (hydratedAds.length === 0) {
+        return { hydratedAds, previewItems, hasFlexibleExpansion };
+    }
+
+    const thumbCache = {};
+    const allImageHashes = [];
+    hydratedAds.forEach(ad => {
+        extractCreativeMediaEntries(ad.creative || {}).forEach(m => {
+            if (m.kind === 'image' && m.imageHash && !m.imageUrl) {
+                allImageHashes.push(m.imageHash);
+            }
+        });
+    });
+    const resolvedImgMap = await resolveMetaImageHashMap(accId, allImageHashes, thumbCache);
+
+    await Promise.all(hydratedAds.map(async ad => {
+        const cr = ad.creative || {};
+        const mediaEntries = extractCreativeMediaEntries(cr);
+        const isActive = ad.status === 'ACTIVE';
+
+        if (mediaEntries.length > 1) {
+            hasFlexibleExpansion = true;
+            const resolvedList = await Promise.all(mediaEntries.map(async (m, mIdx) => {
+                let thumbUrl = '';
+                if (m.kind === 'video') {
+                    thumbUrl = await resolveMetaVideoThumbUrl(m.videoId, m.thumbnailUrl || '', thumbCache);
+                } else {
+                    thumbUrl = m.imageUrl || (m.imageHash ? resolvedImgMap[m.imageHash] : '') || cr.thumbnail_url || '';
+                }
+                return {
+                    adId: ad.id,
+                    creativeId: cr.id || '-',
+                    title: `${String(mIdx + 1).padStart(2, '0')} (Flexível)`,
+                    thumbUrl,
+                    isActive
+                };
+            }));
+            ad._resolvedThumb = resolvedList[0]?.thumbUrl || '';
+            resolvedList.forEach(item => previewItems.push(item));
+            return;
+        }
+
+        let bestThumb = cr.image_url || cr.object_story_spec?.video_data?.image_url || cr.thumbnail_url || '';
+        if ((!bestThumb || bestThumb.includes('p64x64')) && cr.id) {
+            try {
+                const d320 = await metaGraphGet(`/${META_GRAPH_VERSION}/${cr.id}?fields=id,thumbnail_url&thumbnail_width=320&thumbnail_height=320`);
+                if (d320.thumbnail_url) bestThumb = d320.thumbnail_url;
+            } catch (e) {}
+        }
+        ad._resolvedThumb = bestThumb;
+        previewItems.push({
+            adId: ad.id,
+            creativeId: cr.id || '-',
+            title: ad.name || `0${previewItems.length + 1}`,
+            thumbUrl: bestThumb,
+            isActive
+        });
+    }));
+
+    return { hydratedAds, previewItems, hasFlexibleExpansion };
+}
+
 async function loadBaseAdSetMetaThumbnails(adsetId) {
     const thumbsRow = document.getElementById('fb-ads-thumbs-row');
     const statusEl = document.getElementById('fb-ads-thumb-status');
@@ -5881,72 +5951,11 @@ async function loadBaseAdSetMetaThumbnails(adsetId) {
     metaBaseAdsCache = [];
 
     try {
-        const hydratedAds = await hydrateAdSetAdsWithCreatives(adsetId);
+        const { hydratedAds, previewItems, hasFlexibleExpansion } = await fetchAdSetCreativePreviewItems(adsetId, metaState.selectedAccountId);
 
         if (currentSeq !== _metaThumbReqSeq) return;
 
         if (hydratedAds.length > 0) {
-            const previewItems = [];
-            let hasFlexibleExpansion = false;
-            const thumbCache = {};
-
-            // Pré-resolve hashes de imagens presentes em anúncios flexíveis
-            const allImageHashes = [];
-            hydratedAds.forEach(ad => {
-                extractCreativeMediaEntries(ad.creative || {}).forEach(m => {
-                    if (m.kind === 'image' && m.imageHash && !m.imageUrl) {
-                        allImageHashes.push(m.imageHash);
-                    }
-                });
-            });
-            const resolvedImgMap = await resolveMetaImageHashMap(metaState.selectedAccountId, allImageHashes, thumbCache);
-            if (currentSeq !== _metaThumbReqSeq) return;
-
-            await Promise.all(hydratedAds.map(async ad => {
-                const cr = ad.creative || {};
-                const mediaEntries = extractCreativeMediaEntries(cr);
-                const isActive = ad.status === 'ACTIVE';
-
-                if (mediaEntries.length > 1) {
-                    hasFlexibleExpansion = true;
-                    const resolvedList = await Promise.all(mediaEntries.map(async (m, mIdx) => {
-                        let thumbUrl = '';
-                        if (m.kind === 'video') {
-                            thumbUrl = await resolveMetaVideoThumbUrl(m.videoId, m.thumbnailUrl || '', thumbCache);
-                        } else {
-                            thumbUrl = m.imageUrl || (m.imageHash ? resolvedImgMap[m.imageHash] : '') || cr.thumbnail_url || '';
-                        }
-                        return {
-                            adId: ad.id,
-                            creativeId: cr.id || '-',
-                            title: `${String(mIdx + 1).padStart(2, '0')} (Flexível)`,
-                            thumbUrl,
-                            isActive
-                        };
-                    }));
-                    ad._resolvedThumb = resolvedList[0]?.thumbUrl || '';
-                    resolvedList.forEach(item => previewItems.push(item));
-                    return;
-                }
-
-                let bestThumb = cr.image_url || cr.object_story_spec?.video_data?.image_url || cr.thumbnail_url || '';
-                if ((!bestThumb || bestThumb.includes('p64x64')) && cr.id) {
-                    try {
-                        const d320 = await metaGraphGet(`/${META_GRAPH_VERSION}/${cr.id}?fields=id,thumbnail_url&thumbnail_width=320&thumbnail_height=320`);
-                        if (d320.thumbnail_url) bestThumb = d320.thumbnail_url;
-                    } catch (e) {}
-                }
-                ad._resolvedThumb = bestThumb;
-                previewItems.push({
-                    adId: ad.id,
-                    creativeId: cr.id || '-',
-                    title: ad.name || `0${previewItems.length + 1}`,
-                    thumbUrl: bestThumb,
-                    isActive
-                });
-            }));
-
-            if (currentSeq !== _metaThumbReqSeq) return;
             metaBaseAdsCache = hydratedAds;
             thumbsRow.innerHTML = '';
 
@@ -9115,6 +9124,10 @@ window.extractNicheFromCampaign = extractNicheFromCampaign;
 window.detectAdSetLanguage = detectAdSetLanguage;
 window.getCountryBlockLangCode = getCountryBlockLangCode;
 window.formatPtBrDateTime = formatPtBrDateTime;
+window.fetchAdSetCreativePreviewItems = fetchAdSetCreativePreviewItems;
+window.renderPackCardThumbs = renderPackCardThumbs;
+window.findMatchingPackFolderLang = findMatchingPackFolderLang;
+window.openThumbZoomModal = openThumbZoomModal;
 window.getMetaQuotaLiveSnapshot = () => _metaQuotaLiveState.snapshot;
 window.metaState = metaState;
 

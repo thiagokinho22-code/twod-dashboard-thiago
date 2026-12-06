@@ -20,7 +20,8 @@ const dupQueueState = {
 const _queueMetaCache = {
     campaignsByAcc: {},
     adsetsByCamp: {},
-    packsByNiche: {}
+    packsByNiche: {},
+    adsetPreviews: {}
 };
 
 const _queueWizardState = {
@@ -46,6 +47,12 @@ const _queueWizardState = {
     scheduleDt: '',
     nameFormat: 'country_only',
     showFolderPicker: false,
+    searchQueryInput: '',
+    fbPreviewLoading: false,
+    fbPreviewItems: [],
+    fbPreviewError: '',
+    fbPreviewSeq: 0,
+    previewPackLang: '',
     loadError: ''
 };
 
@@ -1808,18 +1815,177 @@ async function openQueueReviewWizard(taskId = '') {
     }
 }
 
+function syncWizardPreviewPackLang(packObj, baseAdSetObj) {
+    if (!packObj) {
+        _queueWizardState.previewPackLang = '';
+        return;
+    }
+    const langs = Array.isArray(packObj.languages) && packObj.languages.length > 0
+        ? packObj.languages
+        : Object.keys(packObj.by_lang || {});
+    if (langs.length === 0) {
+        _queueWizardState.previewPackLang = '';
+        return;
+    }
+    if (_queueWizardState.previewPackLang && langs.includes(_queueWizardState.previewPackLang)) {
+        return;
+    }
+    const baseLang = (baseAdSetObj && typeof detectAdSetLanguage === 'function') ? detectAdSetLanguage(baseAdSetObj) : 'pt';
+    const matched = (typeof findMatchingPackFolderLang === 'function') ? findMatchingPackFolderLang(langs, baseLang) : null;
+    _queueWizardState.previewPackLang = matched || langs[0] || '';
+}
+
+async function loadWizardAdSetFbPreview(adsetId, accountId = '') {
+    const seq = ++_queueWizardState.fbPreviewSeq;
+    _queueWizardState.fbPreviewItems = [];
+    _queueWizardState.fbPreviewError = '';
+
+    if (!adsetId) {
+        _queueWizardState.fbPreviewLoading = false;
+        renderWizardFbPreviewBodyOnly();
+        return;
+    }
+
+    const now = Date.now();
+    const cached = _queueMetaCache.adsetPreviews[adsetId];
+    if (cached && (now - cached.at) < 90000) {
+        _queueWizardState.fbPreviewLoading = false;
+        _queueWizardState.fbPreviewItems = cached.items;
+        renderWizardFbPreviewBodyOnly();
+        return;
+    }
+
+    _queueWizardState.fbPreviewLoading = true;
+    renderWizardFbPreviewBodyOnly();
+    try {
+        if (typeof fetchAdSetCreativePreviewItems !== 'function') {
+            _queueWizardState.fbPreviewItems = [];
+            return;
+        }
+        const res = await fetchAdSetCreativePreviewItems(adsetId, accountId || _queueWizardState.accountId);
+        if (seq !== _queueWizardState.fbPreviewSeq) return;
+        const items = Array.isArray(res?.previewItems) ? res.previewItems : [];
+        _queueMetaCache.adsetPreviews[adsetId] = { at: Date.now(), items };
+        _queueWizardState.fbPreviewItems = items;
+    } catch (e) {
+        if (seq !== _queueWizardState.fbPreviewSeq) return;
+        _queueWizardState.fbPreviewError = e.message || String(e);
+    } finally {
+        if (seq === _queueWizardState.fbPreviewSeq) {
+            _queueWizardState.fbPreviewLoading = false;
+            renderWizardFbPreviewBodyOnly();
+        }
+    }
+}
+
+function renderWizardFbPreviewBodyHtml() {
+    if (_queueWizardState.fbPreviewLoading) {
+        return '<div class="text-muted" style="font-size:12px; padding:10px;">⏳ Carregando prévia real do anúncio no Facebook...</div>';
+    }
+    if (_queueWizardState.fbPreviewError) {
+        return `<div style="font-size:11.5px; color:#fca5a5; padding:8px;">⚠️ Falha ao carregar prévia: ${_dqEsc(_queueWizardState.fbPreviewError)}</div>`;
+    }
+    const items = _queueWizardState.fbPreviewItems || [];
+    if (items.length === 0) {
+        return '<div class="text-muted" style="font-size:12px; padding:8px;">Nenhum anúncio/criativo encontrado neste conjunto base.</div>';
+    }
+    const urlsCamp = typeof buildMetaAdsManagerUrls === 'function'
+        ? buildMetaAdsManagerUrls({ accountId: _queueWizardState.accountId, campaignId: _queueWizardState.campaignId, adsetId: _queueWizardState.adsetId })
+        : {};
+    const cards = items.slice(0, 6).map((item, idx) => {
+        const adUrls = typeof buildMetaAdsManagerUrls === 'function'
+            ? buildMetaAdsManagerUrls({ accountId: _queueWizardState.accountId, campaignId: _queueWizardState.campaignId, adsetId: _queueWizardState.adsetId, adId: item.adId })
+            : urlsCamp;
+        const imgTag = item.thumbUrl
+            ? `<img src="${_dqEsc(item.thumbUrl)}" alt="${_dqEsc(item.title)}" class="zoomable" onclick="openWizardFbThumbZoom(${idx})">`
+            : `<div style="width:96px;height:96px;display:flex;align-items:center;justify-content:center;background:rgba(148,163,184,0.12);border-radius:6px;font-size:22px;">🎬</div>`;
+        return `
+            <div class="dup-queue-wiz-fb-card" title="${_dqEsc(item.title)}">
+                ${imgTag}
+                <div class="creative-thumb-title">${_dqEsc(item.title || `#${idx + 1}`)}</div>
+                <span style="font-size:10px; color:${item.isActive ? '#34d399' : '#fbbf24'};">${item.isActive ? '🟢 Ativo' : '⏸️ Pausado'}</span>
+                ${adUrls.adUrl ? `<a href="${_dqEsc(adUrls.adUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:10.5px; color:#93c5fd; text-decoration:none;">📢 Abrir ↗</a>` : ''}
+            </div>
+        `;
+    }).join('');
+    return `<div class="dup-queue-wiz-preview-thumbs">${cards}</div>`;
+}
+
+function openWizardFbThumbZoom(idx) {
+    const item = (_queueWizardState.fbPreviewItems || [])[idx];
+    if (!item || !item.thumbUrl || typeof openThumbZoomModal !== 'function') return;
+    openThumbZoomModal(item.thumbUrl, `Facebook Ads: ${item.title || 'Anúncio'}`, `Creative ID: ${item.creativeId || '-'}`);
+}
+
+function renderWizardFbPreviewBodyOnly() {
+    const bodyEl = document.getElementById('wiz-fb-preview-body');
+    if (bodyEl) {
+        bodyEl.innerHTML = renderWizardFbPreviewBodyHtml();
+    }
+}
+
+function populateWizardOneDriveThumbDom() {
+    const row = document.getElementById('wiz-od-thumbs-row');
+    if (!row || !_queueWizardState.packObj) return;
+    if (typeof renderPackCardThumbs === 'function') {
+        renderPackCardThumbs(row, _queueWizardState.packObj, _queueWizardState.previewPackLang || '');
+    }
+}
+
+function selectWizardPreviewLang(lang) {
+    _queueWizardState.previewPackLang = lang || '';
+    renderQueueReviewWizard();
+}
+
+function selectWizardPreviewLangAt(idx) {
+    const p = _queueWizardState.packObj;
+    const langs = p
+        ? (Array.isArray(p.languages) && p.languages.length > 0 ? p.languages : Object.keys(p.by_lang || {}))
+        : [];
+    if (langs[idx] !== undefined) selectWizardPreviewLang(langs[idx]);
+}
+
+function pickWizardOneDriveFolderAt(idx) {
+    const f = (_queueWizardState.allFolders || [])[idx];
+    if (f && f.name) pickWizardOneDriveFolder(f.name);
+}
+
+async function linkWizardSelectedPackNow() {
+    if (!_queueWizardState.campaignId || !_queueWizardState.packObj) return;
+    const campObj = (_queueWizardState.campaigns || []).find(c => c.id === _queueWizardState.campaignId) || null;
+    if (typeof linkCampaignToPack === 'function') {
+        await linkCampaignToPack(_queueWizardState.campaignId, _queueWizardState.packObj, {
+            accountId: _queueWizardState.accountId,
+            campaignName: campObj?.name || ''
+        });
+    }
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    const baseAdSetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+    if (task && _queueWizardState.taskKind === 'duplicate') {
+        const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, baseAdSetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
+        _queueWizardState.selectedCountries = calc.countries;
+    }
+    renderQueueReviewWizard();
+}
+
 async function hydrateWizardCampaignContext(campaignId, taskObj = null, reRender = true) {
     const task = taskObj || (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
     _queueWizardState.campaignId = campaignId || '';
+    _queueWizardState.searchQueryInput = task?.niche || '';
     if (!campaignId) {
         _queueWizardState.adsets = [];
         _queueWizardState.adsetId = '';
         _queueWizardState.selectedCountries = [];
+        _queueWizardState.fbPreviewItems = [];
+        _queueWizardState.fbPreviewLoading = false;
         if (reRender) renderQueueReviewWizard();
         return;
     }
 
     const campObj = (_queueWizardState.campaigns || []).find(c => c.id === campaignId);
+    if (!_queueWizardState.searchQueryInput && campObj && typeof extractNicheFromCampaign === 'function') {
+        _queueWizardState.searchQueryInput = extractNicheFromCampaign(campObj.name || '');
+    }
     const [adsets, pages, packRes] = await Promise.all([
         fetchCampaignAdSetsIsolated(campaignId, false),
         (typeof loadDupPromotePages === 'function' ? loadDupPromotePages(_queueWizardState.accountId).catch(() => []) : Promise.resolve([])),
@@ -1835,6 +2001,8 @@ async function hydrateWizardCampaignContext(campaignId, taskObj = null, reRender
     _queueWizardState.adsetId = baseAdSet?.id || '';
     _queueWizardState.packObj = packRes.pack;
     _queueWizardState.candidatePacks = packRes.candidates || [];
+    _queueWizardState.previewPackLang = '';
+    syncWizardPreviewPackLang(packRes.pack, baseAdSet);
 
     if (_queueWizardState.taskKind === 'duplicate') {
         const calc = computeWizardCountriesForTask(task, campaignId, baseAdSet, adsets, packRes.pack, null);
@@ -1843,6 +2011,8 @@ async function hydrateWizardCampaignContext(campaignId, taskObj = null, reRender
     } else {
         _queueWizardState.selectedCountries = [];
     }
+
+    loadWizardAdSetFbPreview(_queueWizardState.adsetId, _queueWizardState.accountId);
 
     if (reRender) renderQueueReviewWizard();
 }
@@ -1897,6 +2067,7 @@ function renderQueueReviewWizard() {
 
     const campObj = (_queueWizardState.campaigns || []).find(c => c.id === _queueWizardState.campaignId) || null;
     let actionDetailsHtml = '';
+    const baseAdSetForReactivate = pickBestBaseAdSetForQueue(_queueWizardState.adsets || []) || _queueWizardState.adsets?.[0] || null;
     if (_queueWizardState.taskKind === 'reactivate') {
         const pausedSets = (_queueWizardState.adsets || []).filter(a => a.status === 'PAUSED');
         const preview = pausedSets.slice(0, 8).map(a => `<span class="dup-queue-niche-pill">⏸️ ${_dqEsc(a.name)}</span>`).join(' ');
@@ -1911,6 +2082,10 @@ function renderQueueReviewWizard() {
                     <span class="text-muted" style="font-size:11.5px;">(digite número ex: <code>5</code>, <code>10</code> ou <code>all</code>)</span>
                 </div>
                 <div style="display:flex; gap:5px; flex-wrap:wrap;">${preview || '<span class="text-muted">Nenhum conjunto PAUSED nesta campanha.</span>'}</div>
+            </div>
+            <div class="dup-queue-wizard-section" style="grid-column: 1 / -1;">
+                <label class="wiz-lbl">📘 Prévia da Campanha (${_dqEsc(baseAdSetForReactivate?.name || 'Conjunto Base')})</label>
+                <div id="wiz-fb-preview-body">${renderWizardFbPreviewBodyHtml()}</div>
             </div>
         `;
     } else {
@@ -1965,6 +2140,27 @@ function renderQueueReviewWizard() {
             )
         ].join('');
 
+        const savedLink = (typeof campaignCreativesMap === 'object' && campaignCreativesMap[_queueWizardState.campaignId]) || null;
+        const isCurrentPackLinked = Boolean(
+            _queueWizardState.packObj && savedLink && (
+                (savedLink.pack_id && _queueWizardState.packObj.pack_id && savedLink.pack_id === _queueWizardState.packObj.pack_id)
+                || savedLink.niche_pack === _queueWizardState.packObj.name
+            )
+        );
+        const packLangs = _queueWizardState.packObj
+            ? (Array.isArray(_queueWizardState.packObj.languages) && _queueWizardState.packObj.languages.length > 0
+                ? _queueWizardState.packObj.languages
+                : Object.keys(_queueWizardState.packObj.by_lang || {}))
+            : [];
+        syncWizardPreviewPackLang(_queueWizardState.packObj, baseAdSetObj);
+        const matchedBaseFolderLang = (packLangs.length > 0 && typeof findMatchingPackFolderLang === 'function')
+            ? findMatchingPackFolderLang(packLangs, baseLang)
+            : null;
+        const packLangPillsHtml = packLangs.map((l, idx) => {
+            const selected = l === _queueWizardState.previewPackLang;
+            return `<button type="button" class="lang-pill ready clickable ${selected ? 'selected' : ''}" onclick="selectWizardPreviewLangAt(${idx})">${l === matchedBaseFolderLang ? '🎯' : '🟢'} ${_dqEsc(l)}</button>`;
+        }).join('');
+
         actionDetailsHtml = `
             <div class="dup-queue-wizard-section">
                 <label class="wiz-lbl">📦 Conjunto Base (${baseLang.toUpperCase()}) &amp; Página</label>
@@ -1984,21 +2180,37 @@ function renderQueueReviewWizard() {
                     <button type="button" class="btn-chip" onclick="applyWizardTimePreset('04:00')">04:00</button>
                 </div>
             </div>
-            <div class="dup-queue-wizard-section" style="grid-column: 1 / -1;">
-                <label class="wiz-lbl">🎬 Criativos do OneDrive (Nicho: ${_dqEsc(task.niche || (campObj ? extractNicheFromCampaign(campObj.name || '') : ''))})</label>
-                <div style="margin-bottom:6px;">${packNameLabel}</div>
-                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                    <input type="text" id="wiz-onedrive-search" class="twod-input" style="flex:1; min-width:170px; padding:5px 9px; font-size:12px;" placeholder="Buscar outra pasta (ex: InternetSatelite 20.11)..." value="${_dqEsc(task.niche || '')}">
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="searchWizardOneDrivePacks()">🔎 Buscar Pacote</button>
-                    <button type="button" class="btn btn-outline btn-sm" onclick="listWizardAllOneDriveFolders()">📂 Listar Pastas</button>
-                    ${_queueWizardState.candidatePacks.length > 0 ? `<select class="twod-select" style="max-width:290px; padding:5px 8px; font-size:12px;" onchange="selectWizardCandidatePack(this.value)">${candOpts}</select>` : ''}
+            <div class="dup-queue-wiz-compare-grid">
+                <div class="dup-queue-wizard-section" id="wiz-fb-preview-card">
+                    <label class="wiz-lbl">📘 Prévia da Campanha (Facebook Ads)</label>
+                    <div class="text-muted" style="font-size:11.5px; margin-bottom:4px;">Conjunto: <strong>${_dqEsc(baseAdSetObj?.name || 'Selecione um conjunto')}</strong> (${baseLang.toUpperCase()}) • clique para ampliar</div>
+                    <div id="wiz-fb-preview-body">${renderWizardFbPreviewBodyHtml()}</div>
                 </div>
-                ${_queueWizardState.showFolderPicker && _queueWizardState.allFolders.length > 0 ? `
-                    <div style="margin-top:8px; max-height:130px; overflow-y:auto; display:flex; flex-wrap:wrap; gap:5px; padding:6px; background:rgba(15,23,42,0.55); border-radius:7px;">
-                        ${_queueWizardState.allFolders.map(f => `<button type="button" class="btn-chip" onclick="pickWizardOneDriveFolder('${_dqEsc(f.name)}')">📁 ${_dqEsc(f.name)}</button>`).join('')}
+                <div class="dup-queue-wizard-section" id="wiz-od-preview-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                        <label class="wiz-lbl" style="margin:0;">☁️ Prévia do OneDrive (Nicho: ${_dqEsc(task.niche || (campObj ? extractNicheFromCampaign(campObj.name || '') : ''))})</label>
+                        ${_queueWizardState.packObj ? (
+                            isCurrentPackLinked
+                                ? '<span class="studio-mini-badge ok">✅ Vinculado</span>'
+                                : '<button type="button" class="btn btn-primary btn-sm" style="padding:3px 9px; font-size:11px;" onclick="linkWizardSelectedPackNow()">📌 Vincular este Pacote</button>'
+                        ) : ''}
                     </div>
-                ` : ''}
-                ${missingVideoLangs.length > 0 ? `<div style="margin-top:6px; font-size:11.5px; color:#fbbf24;">⚠️ Faltam vídeos prontos para idioma(s): <strong>${missingVideoLangs.map(l => l.toUpperCase()).join(', ')}</strong>. Se aprovar assim, esses idiomas não terão criativos enviados até vincular o pacote.</div>` : ''}
+                    <div style="margin-bottom:6px; font-size:12px;">${packNameLabel}</div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                        <input type="text" id="wiz-onedrive-search" class="twod-input" style="flex:1; min-width:150px; padding:5px 9px; font-size:12px;" placeholder="Buscar outra pasta (ex: InternetSatelite 20.11)..." value="${_dqEsc(_queueWizardState.searchQueryInput || task.niche || '')}" oninput="_queueWizardState.searchQueryInput = this.value">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="searchWizardOneDrivePacks()">🔎 Buscar</button>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="listWizardAllOneDriveFolders()">📂 Pastas</button>
+                    </div>
+                    ${_queueWizardState.candidatePacks.length > 0 ? `<div style="margin-top:6px;"><select class="twod-select" style="padding:5px 8px; font-size:12px;" onchange="selectWizardCandidatePack(this.value)">${candOpts}</select></div>` : ''}
+                    ${_queueWizardState.showFolderPicker && _queueWizardState.allFolders.length > 0 ? `
+                        <div style="margin-top:8px; max-height:110px; overflow-y:auto; display:flex; flex-wrap:wrap; gap:5px; padding:6px; background:rgba(15,23,42,0.55); border-radius:7px;">
+                            ${_queueWizardState.allFolders.map((f, fIdx) => `<button type="button" class="btn-chip" onclick="pickWizardOneDriveFolderAt(${fIdx})">📁 ${_dqEsc(f.name)}</button>`).join('')}
+                        </div>
+                    ` : ''}
+                    ${packLangPillsHtml ? `<div class="candidate-pack-langs" style="margin-top:8px;">${packLangPillsHtml}</div>` : ''}
+                    ${_queueWizardState.packObj ? `<div id="wiz-od-thumbs-row" class="candidate-pack-thumbs" style="margin-top:6px;"></div>` : ''}
+                    ${missingVideoLangs.length > 0 ? `<div style="margin-top:6px; font-size:11.5px; color:#fbbf24;">⚠️ Faltam vídeos prontos para idioma(s): <strong>${missingVideoLangs.map(l => l.toUpperCase()).join(', ')}</strong>.</div>` : ''}
+                </div>
             </div>
             <div class="dup-queue-wizard-section" style="grid-column: 1 / -1;">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
@@ -2047,6 +2259,7 @@ function renderQueueReviewWizard() {
             </div>
         </div>
     `;
+    populateWizardOneDriveThumbDom();
 }
 
 function closeQueueReviewWizard() {
@@ -2091,10 +2304,15 @@ function onWizardAdSetChanged(adsetId) {
     _queueWizardState.adsetId = adsetId;
     const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
     const adsetObj = _queueWizardState.adsets.find(a => a.id === adsetId) || null;
+    if (_queueWizardState.packObj) {
+        _queueWizardState.previewPackLang = '';
+        syncWizardPreviewPackLang(_queueWizardState.packObj, adsetObj);
+    }
     if (_queueWizardState.taskKind === 'duplicate') {
         const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
         _queueWizardState.selectedCountries = calc.countries;
     }
+    loadWizardAdSetFbPreview(adsetId, _queueWizardState.accountId);
     renderQueueReviewWizard();
 }
 
@@ -2149,9 +2367,11 @@ async function searchWizardOneDrivePacks(customQuery = null) {
     if (packs.length > 0) {
         _queueWizardState.candidatePacks = packs;
         _queueWizardState.packObj = packs[0];
+        _queueWizardState.previewPackLang = '';
         _queueWizardState.showFolderPicker = false;
         const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
         const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+        syncWizardPreviewPackLang(packs[0], adsetObj);
         if (_queueWizardState.taskKind === 'duplicate') {
             const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
             _queueWizardState.selectedCountries = calc.countries;
@@ -2183,8 +2403,10 @@ function selectWizardCandidatePack(idxStr) {
     const pack = _queueWizardState.candidatePacks[parseInt(idxStr, 10)];
     if (!pack) return;
     _queueWizardState.packObj = pack;
+    _queueWizardState.previewPackLang = '';
     const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
     const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+    syncWizardPreviewPackLang(pack, adsetObj);
     if (_queueWizardState.taskKind === 'duplicate') {
         const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
         _queueWizardState.selectedCountries = calc.countries;
@@ -2257,7 +2479,10 @@ async function approveQueueReviewItem(advanceNext = true) {
         }
         const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
         if (_queueWizardState.packObj && typeof linkCampaignToPack === 'function') {
-            linkCampaignToPack(_queueWizardState.campaignId, _queueWizardState.packObj).catch(() => {});
+            linkCampaignToPack(_queueWizardState.campaignId, _queueWizardState.packObj, {
+                accountId: _queueWizardState.accountId,
+                campaignName: campObj?.name || ''
+            }).catch(() => {});
         }
         approvedConfig = {
             taskKind: 'duplicate',
@@ -2882,7 +3107,12 @@ window.applyWizardTimePreset = applyWizardTimePreset;
 window.searchWizardOneDrivePacks = searchWizardOneDrivePacks;
 window.listWizardAllOneDriveFolders = listWizardAllOneDriveFolders;
 window.pickWizardOneDriveFolder = pickWizardOneDriveFolder;
+window.pickWizardOneDriveFolderAt = pickWizardOneDriveFolderAt;
 window.selectWizardCandidatePack = selectWizardCandidatePack;
+window.selectWizardPreviewLang = selectWizardPreviewLang;
+window.selectWizardPreviewLangAt = selectWizardPreviewLangAt;
+window.openWizardFbThumbZoom = openWizardFbThumbZoom;
+window.linkWizardSelectedPackNow = linkWizardSelectedPackNow;
 window.approveQueueReviewItem = approveQueueReviewItem;
 window.skipQueueReviewItem = skipQueueReviewItem;
 window.ignoreQueueTaskFromWizard = ignoreQueueTaskFromWizard;
