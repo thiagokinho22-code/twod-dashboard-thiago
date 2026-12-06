@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TwoD Hub — Central de Automações</title>
-    <link rel="stylesheet" href="styles.css?v=3.9">
+    <link rel="stylesheet" href="styles.css?v=4.0">
 </head>
 <body>
 
@@ -1357,27 +1357,56 @@
                                 <div class="dup-queue-input-actions">
                                     <input type="file" id="dup-queue-docx-input" accept=".docx" style="display:none;" onchange="handleDupQueueDocxUpload(this.files); this.value='';">
                                     <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('dup-queue-docx-input').click()">📄 Subir .DOCX</button>
-                                    <button type="button" class="btn btn-secondary btn-sm" onclick="loadDupQueueFromPasteBox()">⚡ Carregar Texto</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="loadDupQueueFromPasteBox('replace')">⚡ Nova Lista</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="btn-dup-queue-append" onclick="loadDupQueueFromPasteBox('merge')" title="Adiciona as linhas coladas na fila atual sem perder o andamento">➕ Add à Fila</button>
                                     <button type="button" class="btn btn-outline btn-sm" onclick="clearDupQueue()">🗑️ Limpar Fila</button>
                                 </div>
                             </div>
 
                             <div id="dup-queue-status" class="twod-hidden"></div>
 
+                            <!-- BARRA DO MOTOR EM SEGUNDO PLANO (FILA AUTÔNOMA) -->
+                            <div id="dup-queue-worker-bar" class="dup-queue-worker-bar twod-hidden">
+                                <div class="dup-queue-worker-info">
+                                    <span id="dup-queue-worker-badge" class="studio-mini-badge info">🚀 Fila</span>
+                                    <div id="dup-queue-worker-msg" class="dup-queue-worker-msg">Aguardando itens aprovados...</div>
+                                </div>
+                                <div class="dup-queue-worker-actions">
+                                    <button type="button" id="btn-dup-queue-wizard" class="btn btn-primary btn-sm" onclick="openQueueReviewWizard()">🧭 Revisar &amp; Enfileirar</button>
+                                    <button type="button" id="btn-dup-queue-start-worker" class="btn btn-secondary btn-sm" onclick="startQueueWorker(true)">▶️ Iniciar Fila</button>
+                                    <button type="button" id="btn-dup-queue-pause-worker" class="btn btn-outline btn-sm twod-hidden" onclick="pauseQueueWorker()">⏸️ Pausar Fila</button>
+                                    <button type="button" id="btn-dup-queue-skip-rest" class="btn btn-outline btn-sm twod-hidden" onclick="skipQueueRestCooldown()">⏩ Pular Pausa</button>
+                                </div>
+                            </div>
+
+                            <!-- ASSISTENTE GUIADO DE APROVAÇÃO (PERGUNTA O QUE FALTA) -->
+                            <div id="dup-queue-wizard-box" class="dup-queue-wizard-box twod-hidden"></div>
+
                             <div id="dup-queue-loaded-wrap" class="dup-queue-loaded-wrap twod-hidden">
                                 <div class="dup-queue-filter-bar">
                                     <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
                                         <input type="checkbox" id="dup-queue-hide-done" checked onchange="toggleDupQueueHideDone(this.checked)">
-                                        <span>Ocultar já feitos (verdes)</span>
+                                        <span>Ocultar concluídos</span>
                                     </label>
-                                    <select id="dup-queue-site-filter" class="twod-select" style="max-width:220px; padding:5px 10px; font-size:12px;" onchange="onDupQueueSiteFilterChanged(this.value)">
+                                    <select id="dup-queue-status-filter" class="twod-select" style="max-width:170px; padding:5px 10px; font-size:12px;" onchange="onDupQueueStatusFilterChanged(this.value)">
+                                        <option value="all">Todos os Status</option>
+                                        <option value="pending_review">⏳ Aguardando OK</option>
+                                        <option value="queued">🚀 Na Fila</option>
+                                        <option value="error">⚠️ Com Erro</option>
+                                        <option value="done">✅ Concluídos</option>
+                                        <option value="ignored">🚫 Ignorados</option>
+                                    </select>
+                                    <select id="dup-queue-site-filter" class="twod-select" style="max-width:200px; padding:5px 10px; font-size:12px;" onchange="onDupQueueSiteFilterChanged(this.value)">
                                         <option value="all">Todos os Sites</option>
                                     </select>
-                                    <input type="search" id="dup-queue-search" class="twod-input" style="flex:1; min-width:170px; padding:5px 10px; font-size:12px;" placeholder="🔍 Buscar PostID, conta, UTM..." oninput="onDupQueueSearchInput(this.value)">
+                                    <input type="search" id="dup-queue-search" class="twod-input" style="flex:1; min-width:160px; padding:5px 10px; font-size:12px;" placeholder="🔍 Buscar PostID, conta, UTM, nicho..." oninput="onDupQueueSearchInput(this.value)">
                                 </div>
 
                                 <div id="dup-queue-list" class="dup-queue-list"></div>
                             </div>
+
+                            <!-- SESSÃO DEDICADA: ERROS PARA CONFERIR (VERIFICAR NOVAMENTE / IGNORAR) -->
+                            <div id="dup-queue-errors-section" class="dup-queue-errors-section twod-hidden"></div>
                         </div>
                     </div>
 
@@ -2088,8 +2117,8 @@
         ⬆ Topo
     </button>
 
-    <script src="app.js?v=9.19"></script>
-    <script src="duplicator_queue.js?v=1.2"></script>
+    <script src="app.js?v=9.20"></script>
+    <script src="duplicator_queue.js?v=1.3"></script>
     <script src="studio.js?v=1.11"></script>
     <script src="creative_gen.js?v=1.2"></script>
     <script src="campaign_builder.js?v=1.11"></script>

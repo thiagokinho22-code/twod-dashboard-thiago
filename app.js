@@ -698,6 +698,18 @@ const tabTitles = {
 // ========================================================
 const PANEL_CHANGELOG = [
     {
+        date: '06/12/2026',
+        type: 'feat',
+        badge: '🧭 Modo Fila & Descanso',
+        title: 'Modo Fila Contínuo no Duplicador (Aprovação Guiada + Descanso API + Painel de Erros)',
+        summary: 'Cole toda a lista de campanhas, aprove item por item no Assistente Guiado e deixe o motor executar em segundo plano respeitando pausas da Meta API, com seção dedicada de Erros para Conferir.',
+        highlights: [
+            'Assistente interativo confere Conta, Campanha, Conjunto Base, Pacote OneDrive (com busca/listagem), Países e Agendamento para mandar direto para a fila.',
+            'Descanso inteligente da Meta API conforme cota (< 65%: 4s; 65–84%: 20s; >= 85% ou rate limit: pausa e retomada automática preservando países já criados).',
+            'Seção "⚠️ Erros para Conferir" lista campanhas com falha (sem parar o restante da fila), links diretos pro Ads Manager e botões Verificar Novamente / Ignorar.'
+        ]
+    },
+    {
         date: '26/11/2026',
         type: 'feat',
         badge: '📊 Cota ao Vivo',
@@ -4726,15 +4738,16 @@ function getCachedLinkedPackObj(campaignId) {
 }
 
 // Verifica se há criativos prontos (Conjunto Base, OneDrive vinculado ou MP4 Manual) para um idioma
-function isCreativeReadyForLang(campaignId, adsetObj, langCode) {
+function isCreativeReadyForLang(campaignId, adsetObj, langCode, packObjOverride = null, manualFilesOverride = null) {
     const target = (langCode || 'pt').toLowerCase();
     if (adsetObj && detectAdSetLanguage(adsetObj) === target) {
         return { ready: true, source: 'base', label: 'Conjunto Base' };
     }
-    if (Array.isArray(duplicatorManualFilesByLang[target]) && duplicatorManualFilesByLang[target].length > 0) {
-        return { ready: true, source: 'manual', label: `MP4 Manual (${duplicatorManualFilesByLang[target].length})` };
+    const manualMap = manualFilesOverride || duplicatorManualFilesByLang;
+    if (Array.isArray(manualMap[target]) && manualMap[target].length > 0) {
+        return { ready: true, source: 'manual', label: `MP4 Manual (${manualMap[target].length})` };
     }
-    const packObj = getCachedLinkedPackObj(campaignId);
+    const packObj = packObjOverride || getCachedLinkedPackObj(campaignId);
     const link = campaignCreativesMap[campaignId];
     const langs = packObj ? (packObj.languages || Object.keys(packObj.by_lang || {})) : (link?.languages || []);
     const matched = findMatchingPackFolderLang(langs, target);
@@ -6794,10 +6807,11 @@ function normalizeText(text) {
 }
 
 // Mapeia os conjuntos de anúncios existentes na campanha para busca rápida por país
-function getCampaignExistingCountriesList() {
-    if (!metaState.adsets || !Array.isArray(metaState.adsets)) return [];
+function getCampaignExistingCountriesList(adsetsList = null) {
+    const src = Array.isArray(adsetsList) ? adsetsList : metaState.adsets;
+    if (!src || !Array.isArray(src)) return [];
 
-    return metaState.adsets.map(adset => {
+    return src.map(adset => {
         const countryCodes = (adset.targeting && adset.targeting.geo_locations && Array.isArray(adset.targeting.geo_locations.countries))
             ? adset.targeting.geo_locations.countries.map(c => c.toUpperCase())
             : [];
@@ -6810,8 +6824,8 @@ function getCampaignExistingCountriesList() {
 }
 
 // Identifica se um país do bloco já existe nesta campanha
-function findExistingAdSetForCountry(country) {
-    const list = getCampaignExistingCountriesList();
+function findExistingAdSetForCountry(country, adsetsList = null) {
+    const list = getCampaignExistingCountriesList(adsetsList);
     if (list.length === 0) return null;
 
     const targetCode = (country.code || '').toUpperCase();
@@ -6846,13 +6860,13 @@ function findExistingAdSetForCountry(country) {
 }
 
 // Calcula estatísticas do bloco: total, já existentes, faltantes, status de conclusão
-function getBlockStats(blockId) {
+function getBlockStats(blockId, adsetsList = null) {
     const block = META_COUNTRY_BLOCKS[blockId];
     if (!block) return { total: 0, existing: 0, missing: 0, isComplete: false };
 
     let existingCount = 0;
     block.countries.forEach(country => {
-        if (findExistingAdSetForCountry(country)) {
+        if (findExistingAdSetForCountry(country, adsetsList)) {
             existingCount++;
         }
     });
@@ -6867,16 +6881,18 @@ function getBlockStats(blockId) {
     };
 }
 
-function getBlockCreativeSummary(blockId) {
+function getBlockCreativeSummary(blockId, campaignIdOverride = null, adsetObjOverride = null, packObjOverride = null) {
     const block = META_COUNTRY_BLOCKS[blockId];
-    if (!block || !metaState.selectedCampaignId) {
+    const targetCampId = campaignIdOverride || metaState.selectedCampaignId;
+    const targetAdset = adsetObjOverride || metaState.selectedAdSet;
+    if (!block || !targetCampId) {
         return { readyCount: 0, total: block?.countries?.length || 0, status: 'none' };
     }
     const countries = block.countries || [];
     let readyCount = 0;
     countries.forEach(c => {
         const lang = (c.langCode || 'es').toLowerCase();
-        if (isCreativeReadyForLang(metaState.selectedCampaignId, metaState.selectedAdSet, lang).ready) {
+        if (isCreativeReadyForLang(targetCampId, targetAdset, lang, packObjOverride).ready) {
             readyCount++;
         }
     });
@@ -7296,21 +7312,29 @@ async function copyMetaLog() {
 // MOTOR DE DUPLICAÇÃO EM MASSA (META MARKETING API)
 // ========================================================
 
-async function startBatchDuplication() {
+async function startBatchDuplication(queueOverride = null) {
+    const isQueueMode = Boolean(queueOverride && typeof queueOverride === 'object');
+    const suppressAlert = Boolean(isQueueMode && queueOverride.suppressAlert !== false);
     const startBtn = document.getElementById('btn-start-duplication');
     const stopBtn = document.getElementById('btn-stop-duplication');
     if (metaState.isDuplicating) {
-        if (stopBtn && stopBtn.classList.contains('twod-hidden')) {
+        if (stopBtn && stopBtn.classList.contains('twod-hidden') && !isQueueMode) {
             metaState.isDuplicating = false;
         } else {
+            if (isQueueMode) {
+                return { ok: false, busy: true, abortedReason: 'Outra duplicação já está em andamento.' };
+            }
             showDupClickFeedback('⏳ <strong>Já existe uma duplicação em andamento.</strong> Aguarde a conclusão ou clique em "Parar Após Atual".', 'info');
             return;
         }
     }
 
-    clearDupClickFeedback();
+    if (!isQueueMode) clearDupClickFeedback();
 
     if (!hasActiveMetaAuth()) {
+        if (isQueueMode) {
+            return { ok: false, abortedReason: 'Token Meta ausente.' };
+        }
         showDupClickFeedback('🔑 <strong>Token Meta ausente:</strong> configure <code>META_ACCESS_TOKEN</code> no servidor ou informe um Token na aba Configurações.', 'error');
         return;
     }
@@ -7320,54 +7344,90 @@ async function startBatchDuplication() {
     const selectCamp = document.getElementById('select-meta-campaign');
     const selectAdSet = document.getElementById('select-meta-adset');
 
-    const accountId = selectAcc?.value || metaState.selectedAccountId;
-    const campaignId = selectCamp?.value || metaState.selectedCampaignId;
-    const adsetId = selectAdSet?.value || metaState.selectedAdSetId;
+    const accountId = isQueueMode ? String(queueOverride.accountId || '') : (selectAcc?.value || metaState.selectedAccountId);
+    const campaignId = isQueueMode ? String(queueOverride.campaignId || '') : (selectCamp?.value || metaState.selectedCampaignId);
+    const adsetId = isQueueMode ? String(queueOverride.adsetId || '') : (selectAdSet?.value || metaState.selectedAdSetId);
 
     if (!accountId) {
+        if (isQueueMode) return { ok: false, abortedReason: 'Conta de anúncios não informada na tarefa.' };
         showDupClickFeedback('⚠️ <strong>Selecione uma Conta de Anúncios</strong> no Passo 1 antes de iniciar.', 'warn');
         return;
     }
     if (!campaignId) {
+        if (isQueueMode) return { ok: false, abortedReason: 'Campanha de destino não informada na tarefa.' };
         showDupClickFeedback('⚠️ <strong>Selecione uma Campanha de destino</strong> no Passo 1 antes de iniciar.', 'warn');
         return;
     }
     if (!adsetId) {
+        if (isQueueMode) return { ok: false, abortedReason: 'Conjunto base não informado na tarefa.' };
         showDupClickFeedback('⚠️ <strong>Selecione o Conjunto Base (Origem)</strong> no Passo 1 antes de iniciar.', 'warn');
         return;
     }
 
-    // Sincroniza estado imediatamente com os selects visíveis na tela
-    metaState.selectedAccountId = accountId;
-    metaState.selectedCampaignId = campaignId;
-    metaState.selectedAdSetId = adsetId;
+    // No modo fila isolado, não sobrescreve a seleção manual visível do usuário
+    if (!isQueueMode) {
+        metaState.selectedAccountId = accountId;
+        metaState.selectedCampaignId = campaignId;
+        metaState.selectedAdSetId = adsetId;
+    }
 
-    const campObj = (metaState.campaigns || []).find(c => String(c.id) === String(campaignId));
-    const adsetObj = (metaState.adsets || []).find(a => String(a.id) === String(adsetId));
+    const activeAdSets = isQueueMode
+        ? (Array.isArray(queueOverride.adsets) ? [...queueOverride.adsets] : [])
+        : (metaState.adsets || []);
+    const campObj = (isQueueMode && queueOverride.campObj)
+        ? queueOverride.campObj
+        : (metaState.campaigns || []).find(c => String(c.id) === String(campaignId));
+    const adsetObj = (isQueueMode && queueOverride.adsetObj)
+        ? queueOverride.adsetObj
+        : activeAdSets.find(a => String(a.id) === String(adsetId));
 
     if (!campObj) {
+        if (isQueueMode) return { ok: false, abortedReason: 'Campanha não encontrada para execução.' };
         showDupClickFeedback('❌ <strong>Campanha não encontrada na lista carregada.</strong> Clique em recarregar contas/campanhas no Passo 1.', 'error');
         return;
     }
     if (!adsetObj) {
+        if (isQueueMode) return { ok: false, abortedReason: 'Conjunto base não encontrado nesta campanha.' };
         showDupClickFeedback('❌ <strong>Conjunto base não encontrado nesta campanha.</strong> Selecione o conjunto base novamente no Passo 1.', 'error');
         return;
     }
-    metaState.selectedAdSet = adsetObj;
+    if (!isQueueMode) metaState.selectedAdSet = adsetObj;
 
-    const countriesToDuplicate = getAllSelectedCountriesWithBlock();
-    const selectedSummary = getSelectedBlocksSummary();
+    const countriesToDuplicate = isQueueMode
+        ? (Array.isArray(queueOverride.countriesToDuplicate) ? queueOverride.countriesToDuplicate.map(c => ({ ...c })) : [])
+        : getAllSelectedCountriesWithBlock();
+    const selectedSummary = isQueueMode
+        ? {
+            totalSelected: countriesToDuplicate.length,
+            byBlock: Array.from(new Set(countriesToDuplicate.map(c => c._blockId).filter(Boolean))).map(bId => ({
+                blockId: bId,
+                title: META_COUNTRY_BLOCKS[bId]?.title || bId,
+                count: countriesToDuplicate.filter(c => c._blockId === bId).length
+            }))
+        }
+        : getSelectedBlocksSummary();
     const blockTitleSummary = selectedSummary.byBlock.length > 1
         ? selectedSummary.byBlock.map(b => `${b.blockId.replace('BLOCO-', 'B')} (${b.count})`).join(' + ')
         : (selectedSummary.byBlock[0]?.title || META_COUNTRY_BLOCKS[metaState.activeBlockId]?.title || 'Multi-Blocos');
 
     if (countriesToDuplicate.length === 0) {
+        if (isQueueMode) return { ok: true, successCount: 0, failCount: 0, abortedReason: '', remainingCountries: [] };
         showDupClickFeedback('⚠️ <strong>Nenhum país marcado!</strong> Expanda pelo menos 1 bloco e marque os países desejados (ou clique em "⚡ Faltantes").', 'warn');
         return;
     }
 
-    const initialStatus = document.getElementById('select-initial-status')?.value || 'PAUSED';
-    const nameFormat = document.getElementById('select-name-format')?.value || 'country_only';
+    const initialStatus = (isQueueMode && queueOverride.initialStatus)
+        ? queueOverride.initialStatus
+        : (document.getElementById('select-initial-status')?.value || 'PAUSED');
+    const nameFormat = (isQueueMode && queueOverride.nameFormat)
+        ? queueOverride.nameFormat
+        : (document.getElementById('select-name-format')?.value || 'country_only');
+    const activeManualFiles = (isQueueMode && queueOverride.manualFilesByLang)
+        ? queueOverride.manualFilesByLang
+        : duplicatorManualFilesByLang;
+    const activeSelectedSlots = (isQueueMode && queueOverride.selectedSlots)
+        ? queueOverride.selectedSlots
+        : duplicatorSelectedSlots;
 
     const baseLang = detectAdSetLanguage(adsetObj);
     const campNicheSlug = extractNicheFromCampaign(campObj.name || '');
@@ -7380,7 +7440,9 @@ async function startBatchDuplication() {
 
     // Hidrata pacote vinculado SOMENTE quando há idiomas diferentes do conjunto base (evita travar em clonagem mesmo idioma)
     const link = campaignCreativesMap[campaignId];
-    let linkedPackObj = getCachedLinkedPackObj(campaignId);
+    let linkedPackObj = (isQueueMode && queueOverride.linkedPackObj)
+        ? queueOverride.linkedPackObj
+        : getCachedLinkedPackObj(campaignId);
     if (uniqueDiffLangs.length > 0 && link && link.niche_pack && !linkedPackObj) {
         if (startBtn) {
             startBtn.disabled = true;
@@ -7404,7 +7466,7 @@ async function startBatchDuplication() {
     const missingDiffLangs = [];
 
     uniqueDiffLangs.forEach(langCode => {
-        const manualFiles = duplicatorManualFilesByLang[langCode];
+        const manualFiles = activeManualFiles[langCode];
         if (Array.isArray(manualFiles) && manualFiles.length > 0) {
             langMediaSources[langCode] = { mode: 'manual', files: manualFiles };
             readyDiffLangs.push(langCode);
@@ -7412,7 +7474,7 @@ async function startBatchDuplication() {
         }
         const packRes = linkedPackObj ? getVideosForPackLang(linkedPackObj, langCode) : { matchedLang: null, slots: [] };
         if (packRes.slots && packRes.slots.length > 0) {
-            const filteredSlots = packRes.slots.filter(s => duplicatorSelectedSlots.has(s.slot));
+            const filteredSlots = packRes.slots.filter(s => activeSelectedSlots.has(s.slot));
             langMediaSources[langCode] = {
                 mode: 'onedrive',
                 matchedLang: packRes.matchedLang,
@@ -7428,25 +7490,27 @@ async function startBatchDuplication() {
     const modeSummary = uniqueDiffLangs.length === 0
         ? 'Clonagem Direta (Mesmo Idioma)'
         : (readyDiffLangs.length === uniqueDiffLangs.length
-            ? `Tradução 2-3-2 + URL TranslateX + Upload Criativos (${link?.niche_pack || 'MP4 Manual'})`
+            ? `Tradução 2-3-2 + URL TranslateX + Upload Criativos (${link?.niche_pack || linkedPackObj?.name || 'MP4 Manual'})`
             : (readyDiffLangs.length > 0
                 ? `Misto: Tradução onde há criativo (${readyDiffLangs.map(l => l.toUpperCase()).join(',')}) + Apenas Estrutura onde falta (${missingDiffLangs.map(l => l.toUpperCase()).join(',')})`
                 : 'Apenas Estrutura Segura (Sem Anúncios)'));
 
-    const launchChoice = await openDuplicatorLaunchModal({
-        campName: campObj.name,
-        campId: campObj.id,
-        adsetName: adsetObj.name,
-        adsetId: adsetObj.id,
-        baseLang,
-        blockTitle: blockTitleSummary,
-        countriesCount: countriesToDuplicate.length,
-        modeSummary,
-        initialStatus,
-        missingDiffLangs
-    });
+    const launchChoice = (isQueueMode && queueOverride.launchChoice)
+        ? queueOverride.launchChoice
+        : await openDuplicatorLaunchModal({
+            campName: campObj.name,
+            campId: campObj.id,
+            adsetName: adsetObj.name,
+            adsetId: adsetObj.id,
+            baseLang,
+            blockTitle: blockTitleSummary,
+            countriesCount: countriesToDuplicate.length,
+            modeSummary,
+            initialStatus,
+            missingDiffLangs
+        });
 
-    if (!launchChoice) return;
+    if (!launchChoice) return isQueueMode ? { ok: false, cancelled: true, remainingCountries: countriesToDuplicate } : undefined;
 
     const isScheduled = launchChoice.mode === 'scheduled' && Boolean(launchChoice.metaStartTimeIso);
     const scheduledMetaStartTime = isScheduled ? launchChoice.metaStartTimeIso : '';
@@ -7457,13 +7521,15 @@ async function startBatchDuplication() {
     metaState.isDuplicating = true;
     metaState.stopDuplicationRequested = false;
     scheduleNextMetaQuotaPoll(3000);
-    const stopOnFirstError = document.getElementById('dup-stop-on-error-check')
-        ? Boolean(document.getElementById('dup-stop-on-error-check').checked)
-        : true;
-    const selectedPageOverride = document.getElementById('select-dup-page-override')?.value || 'auto';
-    const autoFallbackPage = document.getElementById('dup-auto-fallback-page-check')
-        ? Boolean(document.getElementById('dup-auto-fallback-page-check').checked)
-        : true;
+    const stopOnFirstError = (isQueueMode && queueOverride.stopOnFirstError !== undefined)
+        ? Boolean(queueOverride.stopOnFirstError)
+        : (document.getElementById('dup-stop-on-error-check') ? Boolean(document.getElementById('dup-stop-on-error-check').checked) : true);
+    const selectedPageOverride = (isQueueMode && queueOverride.selectedPageOverride !== undefined)
+        ? String(queueOverride.selectedPageOverride)
+        : (document.getElementById('select-dup-page-override')?.value || 'auto');
+    const autoFallbackPage = (isQueueMode && queueOverride.autoFallbackPage !== undefined)
+        ? Boolean(queueOverride.autoFallbackPage)
+        : (document.getElementById('dup-auto-fallback-page-check') ? Boolean(document.getElementById('dup-auto-fallback-page-check').checked) : true);
     const blockedPageIds = new Set();
     let activeWorkingPageId = (selectedPageOverride && selectedPageOverride !== 'auto') ? String(selectedPageOverride) : '';
     const cachedRescuedAdsByBaseId = {};
@@ -7608,15 +7674,33 @@ async function startBatchDuplication() {
 
     const preparedSameLangItems = [];
     const hasSameLangTargets = countriesToDuplicate.some(c => {
-        const cLang = (c.langCode || (block.langCode && block.langCode !== 'multi' ? block.langCode : baseLang) || baseLang).toLowerCase();
+        const cLang = getCountryBlockLangCode(c, { langCode: c._blockLangCode }, baseLang);
         return cLang === baseLang;
     });
 
     if (baseAds.length === 0 && (baseAdsLoadError || hasSameLangTargets || readyDiffLangs.length > 0)) {
         const noAdsReason = baseAdsLoadError
-            ? `Erro na Meta API ao ler os anúncios do conjunto base:\n• ${baseAdsLoadError}`
+            ? `Erro na Meta API ao ler os anúncios do conjunto base: ${baseAdsLoadError}`
             : `A Meta retornou 0 anúncios no conjunto base '${adsetObj.name}'.`;
         logMetaTerminal(`⚠️ Nenhum anúncio encontrado no conjunto base para servir de modelo. ${baseAdsLoadError || ''}`, 'warn');
+        if (isQueueMode) {
+            if (termStatus) termStatus.innerText = baseAdsLoadError ? 'Erro ao ler anúncios base' : 'Sem anúncios base';
+            if (progressStatus) progressStatus.innerText = 'Conjunto base sem anúncio';
+            finishDuplicationUi();
+            return {
+                ok: false,
+                successCount: 0,
+                failCount: 1,
+                abortedReason: noAdsReason,
+                isRateLimit: isMetaRateLimitError(baseAdsLoadError),
+                isCircuitBreaker: /Proteção anti-rajada ativa/i.test(baseAdsLoadError || ''),
+                retryAfterSeconds: 0,
+                isPagePerm: false,
+                pageId: '',
+                adId: '',
+                remainingCountries: countriesToDuplicate
+            };
+        }
         const proceedWithoutAds = confirm(
             `⚠️ ATENÇÃO — NENHUM ANÚNCIO ENCONTRADO NO CONJUNTO BASE:\n\n` +
             `${noAdsReason}\n\n` +
@@ -7689,13 +7773,13 @@ async function startBatchDuplication() {
                     }
 
                     const crRes = await createSingleMediaCreativeWithPageFallback({
-                        accountId: metaState.selectedAccountId,
+                        accountId,
                         name: `${campNicheSlug || 'Ad'} - ${baseLang.toUpperCase()} - ${adCode}`,
                         spec,
                         mediaAsset: entry,
                         textsObj,
                         linkUrl: spec.rawLink,
-                        candidatePages: getAuthorizedCandidatePageIds(metaState.selectedAccountId, blockedPageIds),
+                        candidatePages: getAuthorizedCandidatePageIds(accountId, blockedPageIds),
                         allowFallback: autoFallbackPage,
                         blockedPageIds,
                         activeWorkingPageId,
@@ -7755,7 +7839,7 @@ async function startBatchDuplication() {
         let existingAccountCreativesMap = new Map();
         if (reuseExistingMetaAssets) {
             try {
-                existingAccountCreativesMap = await fetchExistingAccountAdCreativesIndex(metaState.selectedAccountId, campaignId);
+                existingAccountCreativesMap = await fetchExistingAccountAdCreativesIndex(accountId, campaignId);
                 if (existingAccountCreativesMap.size > 0) {
                     logMetaTerminal(`♻️ Memória de cota ativa: ${existingAccountCreativesMap.size} nome(s) de AdCreative indexado(s) na conta/campanha para reaproveitamento.`, 'info');
                 }
@@ -7821,7 +7905,7 @@ async function startBatchDuplication() {
                     if (reuseExistingMetaAssets) {
                         const rawMediaId = mItem.kind === 'onedrive' ? (mItem.video.id || mItem.video.url || mItem.video.name) : `${mItem.file.name}:${mItem.file.size}`;
                         const pCreativeKey = buildPersistentCreativeCacheKey({
-                            accountId: metaState.selectedAccountId,
+                            accountId,
                             nicheSlug: campNicheSlug || 'Ad',
                             lang: tLang,
                             adName: mItem.adName,
@@ -7861,7 +7945,7 @@ async function startBatchDuplication() {
                     let uploaded;
 
                     if (mItem.kind === 'onedrive') {
-                        const vKey = `${metaState.selectedAccountId}:${mItem.video.id || mItem.video.url || mItem.video.name}`;
+                        const vKey = `${accountId}:${mItem.video.id || mItem.video.url || mItem.video.name}`;
                         if (reuseExistingMetaAssets && videoUploadCache[vKey]?.video_id) {
                             logMetaTerminal(`⚡ Reutilizando vídeo ${mItem.adName} (${mItem.video.name}) já enviado anteriormente (ID: ${videoUploadCache[vKey].video_id})`, 'info');
                             uploaded = videoUploadCache[vKey];
@@ -7871,7 +7955,7 @@ async function startBatchDuplication() {
                                 ...mItem.video,
                                 uploadTitle: `${campNicheSlug || 'Ad'}_${tLang.toUpperCase()}_${mItem.adName}_${mItem.video.name}`
                             };
-                            uploaded = await uploadOneDriveVideoToMeta(metaState.selectedAccountId, taggedVideo, token, videoUploadCache);
+                            uploaded = await uploadOneDriveVideoToMeta(accountId, taggedVideo, token, videoUploadCache);
                             if (uploaded?.video_id) {
                                 videoUploadCache[vKey] = uploaded;
                                 savePersistentMetaVideoCacheEntry(vKey, uploaded);
@@ -7879,7 +7963,7 @@ async function startBatchDuplication() {
                         }
                     } else {
                         logMetaTerminal(`📤 Enviando MP4 manual ${mItem.adName} (${mItem.file.name}) para Meta Ads...`, 'info');
-                        uploaded = await uploadLocalBrowserFileToMeta(metaState.selectedAccountId, mItem.file);
+                        uploaded = await uploadLocalBrowserFileToMeta(accountId, mItem.file);
                     }
 
                     if (!translatedTemplateCache[templateKey]) {
@@ -7921,7 +8005,7 @@ async function startBatchDuplication() {
 
                     const trData = translatedTemplateCache[templateKey];
                     const crRes = await createSingleMediaCreativeWithPageFallback({
-                        accountId: metaState.selectedAccountId,
+                        accountId,
                         name: expectedCreativeName,
                         spec: trData.spec,
                         mediaAsset: {
@@ -7931,7 +8015,7 @@ async function startBatchDuplication() {
                         },
                         textsObj: trData.textsObj,
                         linkUrl: trData.localizedLink,
-                        candidatePages: getAuthorizedCandidatePageIds(metaState.selectedAccountId, blockedPageIds),
+                        candidatePages: getAuthorizedCandidatePageIds(accountId, blockedPageIds),
                         allowFallback: autoFallbackPage,
                         blockedPageIds,
                         activeWorkingPageId,
@@ -7948,7 +8032,7 @@ async function startBatchDuplication() {
                         const rawMediaId = mItem.kind === 'onedrive' ? (mItem.video.id || mItem.video.url || mItem.video.name) : `${mItem.file.name}:${mItem.file.size}`;
                         savePersistentMetaCreativeCacheEntry(
                             buildPersistentCreativeCacheKey({
-                                accountId: metaState.selectedAccountId,
+                                accountId,
                                 nicheSlug: campNicheSlug || 'Ad',
                                 lang: tLang,
                                 adName: mItem.adName,
@@ -8059,9 +8143,11 @@ async function startBatchDuplication() {
               `• Cancelar = ABORTAR AGORA (Recomendado — evita criar conjuntos sem anúncio)\n` +
               `• OK = Continuar criando conjuntos sem anúncio`;
 
-        const proceedPartialOrEmpty = confirm(
-            `❌ FALHA AO CRIAR ALGUNS ANÚNCIOS TRADUZIDOS NA META:\n\n${failLines}${devHint}${pagePermHint}${quotaHint}\n\n${actionPrompt}`
-        );
+        const proceedPartialOrEmpty = isQueueMode
+            ? false
+            : confirm(
+                `❌ FALHA AO CRIAR ALGUNS ANÚNCIOS TRADUZIDOS NA META:\n\n${failLines}${devHint}${pagePermHint}${quotaHint}\n\n${actionPrompt}`
+            );
 
         if (!proceedPartialOrEmpty) {
             const firstBaseAdId = baseAds[0]?.id || '';
@@ -8091,6 +8177,23 @@ async function startBatchDuplication() {
             if (progressStatus) progressStatus.innerText = hasRateLimit ? 'Pausado na cota (criativos prontos salvos!)' : 'Cancelado antes de criar conjuntos vazios';
             finishDuplicationUi();
             refreshMetaAppHealth(false);
+            if (isQueueMode) {
+                return {
+                    ok: false,
+                    successCount: 0,
+                    failCount: 1,
+                    abortedReason: failLines,
+                    isRateLimit: hasRateLimit,
+                    isCircuitBreaker: creativePrepFailures.some(f => /anti-rajada/i.test(f.error || '') || f.isRateLimit),
+                    retryAfterSeconds: rateLimitWaitSecs,
+                    isDevMode: hasDevMode,
+                    isPagePerm: Boolean(pagePermItem),
+                    pageId: pagePermItem?.pageId || '',
+                    adId: firstBaseAdId,
+                    readyPartialLangs,
+                    remainingCountries: countriesToDuplicate
+                };
+            }
             return;
         }
 
@@ -8132,6 +8235,12 @@ async function startBatchDuplication() {
     let abortedReason = '';
     let abortedPagePerm = false;
     let abortedAdvCountry = null;
+    let abortedIsRateLimit = false;
+    let abortedIsCircuit = false;
+    let abortedRetrySecs = 0;
+    let abortedStoppedByUser = false;
+    let lastErrorActionOpts = null;
+    const succeededCountriesSet = new Set();
     let cachedBaseAdSetCloneSpec = null;
     let preferDirectCreateAdSet = false;
     const startTime = Date.now();
@@ -8140,6 +8249,7 @@ async function startBatchDuplication() {
         if (metaState.stopDuplicationRequested) {
             logMetaTerminal(`⏹️ Lote interrompido manualmente pelo usuário antes do país #${i + 1}.`, 'warn');
             abortedReason = 'Interrompido manualmente pelo usuário.';
+            abortedStoppedByUser = true;
             break;
         }
 
@@ -8165,7 +8275,7 @@ async function startBatchDuplication() {
                 finalName = `${(country._blockId || metaState.activeBlockId).replace('BLOCO-', 'B')} - ${country.adSetName}`;
             }
 
-            const baseT = metaState.selectedAdSet?.targeting ? JSON.parse(JSON.stringify(metaState.selectedAdSet.targeting)) : {};
+            const baseT = adsetObj?.targeting ? JSON.parse(JSON.stringify(adsetObj.targeting)) : {};
             delete baseT.locales;
             if (country.code !== 'BR') delete baseT.brand_safety_content_filter_levels;
             const targeting = {
@@ -8179,7 +8289,7 @@ async function startBatchDuplication() {
             const complianceAttempts = buildRegionalComplianceAttempts({
                 countryCode: country.code,
                 baseAdset: adsetObj,
-                siblingAdsets: metaState.adsets || [],
+                siblingAdsets: activeAdSets || [],
                 regCtx,
                 accountId,
                 manualEntityId,
@@ -8197,7 +8307,7 @@ async function startBatchDuplication() {
                 };
                 if (isScheduled && scheduledMetaStartTime) {
                     copyParams.start_time = scheduledMetaStartTime;
-                    if (metaState.selectedAdSet?.end_time) {
+                    if (adsetObj?.end_time) {
                         copyParams.end_time = '0';
                     }
                     copyAppliedStartTime = true;
@@ -8226,6 +8336,9 @@ async function startBatchDuplication() {
                         cErr.rawMetaError = copyData.error;
                         throw cErr;
                     }
+                } else if (!copyData.copied_adset_id) {
+                    const cErr = new Error(formatMetaApiError(copyData) || 'Meta API não retornou ID do conjunto duplicado.');
+                    throw cErr;
                 } else {
                     copiedAdSetId = copyData.copied_adset_id;
                 }
@@ -8317,7 +8430,7 @@ async function startBatchDuplication() {
                     status: effectiveStatus
                 };
                 if (urlTags) payload.url_tags = urlTags;
-                return metaGraphPost(`/${META_GRAPH_VERSION}/${metaState.selectedAccountId}/ads`, payload);
+                return metaGraphPost(`/${META_GRAPH_VERSION}/${accountId}/ads`, payload);
             };
 
             const publishDirectBaseAdWithPageFallback = async (baseAd) => {
@@ -8328,7 +8441,7 @@ async function startBatchDuplication() {
                     const res = await rescueBaseAdWithPage({
                         adObj: baseAd,
                         targetPageId: pId,
-                        accountId: metaState.selectedAccountId,
+                        accountId,
                         nicheSlug: campNicheSlug,
                         baseLang,
                         token,
@@ -8381,11 +8494,11 @@ async function startBatchDuplication() {
 
                 if (accountPromotePages.length === 0) {
                     try {
-                        accountPromotePages = await loadDupPromotePages(metaState.selectedAccountId);
+                        accountPromotePages = await loadDupPromotePages(accountId);
                     } catch (_) { /* keep empty */ }
                 }
 
-                const candidates = getAuthorizedCandidatePageIds(metaState.selectedAccountId, blockedPageIds);
+                const candidates = getAuthorizedCandidatePageIds(accountId, blockedPageIds);
                 if (candidates.length === 0) {
                     logMetaTerminal('⚠️ Nenhuma outra Página autorizada encontrada nesta conta para substituir a Página bloqueada.', 'warn');
                     return { error: initialErr };
@@ -8495,23 +8608,32 @@ async function startBatchDuplication() {
             }
 
             successCount++;
+            succeededCountriesSet.add(`${country._blockId || ''}|${country.adSetName}`);
             const schedTag = isScheduled ? ` [Programado: ${launchChoice.schedulePtBr}]` : '';
             logMetaTerminal(`✅ [${currentIdx}/${total}] Conjunto '${finalName}' criado ${countryModeMsg}${schedTag}! (ID: ${copiedAdSetId})`, 'success');
 
-            // Registra o novo conjunto no estado local e atualiza os cards/badges em tempo real
-            metaState.adsets.push({
+            const newAdSetEntry = {
                 id: copiedAdSetId,
                 name: finalName,
                 status: effectiveStatus,
                 start_time: scheduledMetaStartTime || undefined,
                 targeting: targeting
-            });
-            const doneBlockId = country._blockId || metaState.activeBlockId;
-            if (metaState.checkedCountries[doneBlockId]) {
-                metaState.checkedCountries[doneBlockId][country.adSetName] = false;
+            };
+            activeAdSets.push(newAdSetEntry);
+            if (!isQueueMode || String(metaState.selectedCampaignId) === String(campaignId)) {
+                if (isQueueMode && Array.isArray(metaState.adsets)) {
+                    metaState.adsets.push(newAdSetEntry);
+                }
+                const doneBlockId = country._blockId || metaState.activeBlockId;
+                if (metaState.checkedCountries[doneBlockId]) {
+                    metaState.checkedCountries[doneBlockId][country.adSetName] = false;
+                }
+                renderBlockNav();
+                renderCountriesGrid();
             }
-            renderBlockNav();
-            renderCountriesGrid();
+            if (isQueueMode && typeof queueOverride.onCountrySuccess === 'function') {
+                try { queueOverride.onCountrySuccess(country, copiedAdSetId); } catch (_) { }
+            }
 
         } catch (err) {
             failCount++;
@@ -8526,6 +8648,7 @@ async function startBatchDuplication() {
             const errPagePerm = isMetaPagePermissionError(err.rawMetaError || err.message);
             const errMissingAdv = !errPagePerm && isMetaMissingAdvertiserError(err.rawMetaError || err.message);
             const errRateLimit = isMetaRateLimitError(err.rawMetaError || err.message);
+            const errCircuit = Boolean(err.isCircuitBreaker || err.rawMetaError?.is_circuit_breaker || /Proteção anti-rajada ativa/i.test(err.message || ''));
             const errActionAdId = err.failingAdId || baseAds[0]?.id || '';
             const errActionOpts = {
                 accountId,
@@ -8535,8 +8658,9 @@ async function startBatchDuplication() {
                 targetAdsetId: copiedAdSetId || '',
                 pageId: detectedBasePageId,
                 isPagePerm: errPagePerm,
-                isRateLimit: errRateLimit
+                isRateLimit: errRateLimit || errCircuit
             };
+            lastErrorActionOpts = errActionOpts;
 
             logMetaTerminalActions(errActionOpts);
             showDupErrorActionCard({
@@ -8553,9 +8677,12 @@ async function startBatchDuplication() {
                 ...errActionOpts
             });
 
-            if (err.isCircuitBreaker || /Proteção anti-rajada ativa|rate limit/i.test(err.message || '')) {
-                abortedReason = 'Pausado pelo Circuit Breaker anti-rajada.';
-                logMetaTerminal('🛑 Lote pausado automaticamente pelo Circuit Breaker para proteger o App Meta contra bloqueios. Veja o Status do App na Visão Geral.', 'warn');
+            if (errCircuit || errRateLimit || /rate limit/i.test(err.message || '')) {
+                abortedIsRateLimit = true;
+                abortedIsCircuit = errCircuit;
+                abortedRetrySecs = Math.max(abortedRetrySecs, Number(err.rawMetaError?.retry_after_seconds || 0));
+                abortedReason = errCircuit ? 'Pausado pelo Circuit Breaker anti-rajada.' : (err.message || 'Rate limit da Meta API.');
+                logMetaTerminal('🛑 Lote pausado automaticamente para respeitar a cota da Meta API. Os progressos já criados ficam preservados.', 'warn');
                 break;
             }
 
@@ -8584,7 +8711,7 @@ async function startBatchDuplication() {
         }
 
         // Breve intervalo para respeitar taxa da Meta
-        await new Promise(r => setTimeout(r, 350));
+        await new Promise(r => setTimeout(r, isQueueMode ? 550 : 350));
     }
 
     const elapsedSecs = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -8613,7 +8740,7 @@ async function startBatchDuplication() {
         abortedReason ? 'warning' : (successCount > 0 ? 'success' : 'warning')
     );
 
-    if (abortedReason && failCount > 0) {
+    if (abortedReason && failCount > 0 && !suppressAlert) {
         const extraHint = abortedPagePerm
             ? `\n\n${buildMetaPagePermissionHint(detectedBasePageId)}`
             : (abortedAdvCountry ? `\n\n${buildMetaAdvertiserHelpHint(abortedAdvCountry.name, abortedAdvCountry.code, regCtx)}` : '');
@@ -8625,6 +8752,26 @@ async function startBatchDuplication() {
         );
     }
     refreshMetaAppHealth(false);
+
+    if (isQueueMode) {
+        const remainingCountries = countriesToDuplicate.filter(c => !succeededCountriesSet.has(`${c._blockId || ''}|${c.adSetName}`));
+        return {
+            ok: !abortedReason && failCount === 0,
+            successCount,
+            failCount,
+            abortedReason,
+            stoppedByUser: abortedStoppedByUser,
+            isRateLimit: abortedIsRateLimit,
+            isCircuitBreaker: abortedIsCircuit,
+            retryAfterSeconds: abortedRetrySecs,
+            isPagePerm: abortedPagePerm,
+            advCountry: abortedAdvCountry,
+            pageId: lastErrorActionOpts?.pageId || detectedBasePageId,
+            adId: lastErrorActionOpts?.adId || baseAds[0]?.id || '',
+            targetAdsetId: lastErrorActionOpts?.targetAdsetId || '',
+            remainingCountries
+        };
+    }
 }
 
 // Helpers compartilhados de Token Meta (Configurações e Duplicador)
@@ -8958,6 +9105,17 @@ window.saveCloudflareSettingsFromUI = saveCloudflareSettingsFromUI;
 window.refreshCloudflareServerBanner = refreshCloudflareServerBanner;
 window.scrollDashboardToTop = scrollDashboardToTop;
 window.updateScrollToTopVisibility = updateScrollToTopVisibility;
+window.getCampaignExistingCountriesList = getCampaignExistingCountriesList;
+window.findExistingAdSetForCountry = findExistingAdSetForCountry;
+window.getBlockStats = getBlockStats;
+window.getBlockCreativeSummary = getBlockCreativeSummary;
+window.isCreativeReadyForLang = isCreativeReadyForLang;
+window.getCachedLinkedPackObj = getCachedLinkedPackObj;
+window.extractNicheFromCampaign = extractNicheFromCampaign;
+window.detectAdSetLanguage = detectAdSetLanguage;
+window.getCountryBlockLangCode = getCountryBlockLangCode;
+window.formatPtBrDateTime = formatPtBrDateTime;
+window.getMetaQuotaLiveSnapshot = () => _metaQuotaLiveState.snapshot;
 window.metaState = metaState;
 
 function getDashboardScrollTop() {

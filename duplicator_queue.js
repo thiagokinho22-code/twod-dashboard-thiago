@@ -10,10 +10,66 @@ const dupQueueState = {
     activeTaskId: '',
     hideDone: true,
     siteFilter: 'all',
+    statusFilter: 'all',
     searchQuery: '',
     sourceLabel: '',
     collapsed: false,
     preparing: false
+};
+
+const _queueMetaCache = {
+    campaignsByAcc: {},
+    adsetsByCamp: {},
+    packsByNiche: {}
+};
+
+const _queueWizardState = {
+    open: false,
+    loading: false,
+    taskId: '',
+    accountId: '',
+    campaigns: [],
+    campaignId: '',
+    adsets: [],
+    adsetId: '',
+    promotePages: [],
+    selectedPageOverride: 'auto',
+    packObj: null,
+    candidatePacks: [],
+    allFolders: [],
+    taskKind: 'duplicate', // 'duplicate' | 'reactivate'
+    reactivateCount: 10,
+    pausedAdSetsCount: 0,
+    selectedBlockId: 'ranked', // 'ranked' | 'BLOCO-01' ...
+    selectedCountries: [],
+    scheduleMode: 'instant', // 'instant' | 'paused' | 'scheduled'
+    scheduleDt: '',
+    nameFormat: 'country_only',
+    showFolderPicker: false,
+    loadError: ''
+};
+
+const _queueWorkerConfig = {
+    tickMs: 1000,
+    interTaskRestSecs: 4,
+    preventiveRestSecs: 20,
+    highQuotaRestSecs: 90,
+    rateLimitMinRestSecs: 120
+};
+
+const _queueWorker = {
+    running: false,
+    paused: false,
+    resting: false,
+    restEndsAtMs: 0,
+    restRemainingMs: 0,
+    restReason: '',
+    restBypassAllowed: true,
+    restTimerId: null,
+    skipRestRequested: false,
+    currentTaskId: '',
+    loopActive: false,
+    completedInRun: 0
 };
 
 function _dqEsc(str) {
@@ -453,6 +509,31 @@ function parseDupQueueParagraphs(paragraphs, sourceLabel = '') {
     };
 }
 
+function getTaskQueueStatus(t) {
+    if (!t) return 'pending_review';
+    if (t.done) return 'done';
+    if (t.queueStatus) return t.queueStatus;
+    return 'pending_review';
+}
+
+function normalizeQueueTaskDefaults(t) {
+    if (!t || typeof t !== 'object') return t;
+    const status = t.done ? 'done' : (t.queueStatus || 'pending_review');
+    // Se a aba foi fechada no meio de execução/descanso, volta automaticamente para 'queued'
+    const normalizedStatus = (status === 'running' || status === 'waiting_quota')
+        ? (t.approvedConfig ? 'queued' : 'pending_review')
+        : status;
+    return {
+        ...t,
+        done: Boolean(t.done || normalizedStatus === 'done'),
+        queueStatus: normalizedStatus,
+        approvedConfig: t.approvedConfig || null,
+        errorInfo: t.errorInfo || null,
+        waitingNote: t.waitingNote || '',
+        completedNote: t.completedNote || ''
+    };
+}
+
 function saveDupQueueState() {
     try {
         localStorage.setItem(DUP_QUEUE_STORAGE_KEY, JSON.stringify({
@@ -461,6 +542,7 @@ function saveDupQueueState() {
             activeTaskId: dupQueueState.activeTaskId,
             hideDone: dupQueueState.hideDone,
             siteFilter: dupQueueState.siteFilter,
+            statusFilter: dupQueueState.statusFilter,
             sourceLabel: dupQueueState.sourceLabel
         }));
     } catch (_) { }
@@ -472,11 +554,12 @@ function loadDupQueueState() {
         if (!raw) return;
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed?.tasks)) {
-            dupQueueState.tasks = parsed.tasks;
+            dupQueueState.tasks = parsed.tasks.map(normalizeQueueTaskDefaults);
             dupQueueState.sites = Array.isArray(parsed.sites) ? parsed.sites : [];
             dupQueueState.activeTaskId = parsed.activeTaskId || '';
             dupQueueState.hideDone = parsed.hideDone !== false;
             dupQueueState.siteFilter = parsed.siteFilter || 'all';
+            dupQueueState.statusFilter = parsed.statusFilter || 'all';
             dupQueueState.sourceLabel = parsed.sourceLabel || '';
         }
     } catch (_) { }
@@ -567,25 +650,62 @@ function setDupQueueStatusMsg(msg, tone = 'info') {
 }
 
 function applyParsedQueueResult(parsed, resetFilters = true) {
-    dupQueueState.tasks = parsed.tasks || [];
+    dupQueueState.tasks = (parsed.tasks || []).map(t => ({
+        ...normalizeQueueTaskDefaults(t),
+        queueStatus: t.done ? 'done' : (t.queueStatus || 'pending_review')
+    }));
     dupQueueState.sites = parsed.sites || [];
     dupQueueState.sourceLabel = parsed.sourceLabel || '';
     dupQueueState.activeTaskId = '';
     if (resetFilters) {
         dupQueueState.siteFilter = 'all';
+        dupQueueState.statusFilter = 'all';
     }
     saveDupQueueState();
     populateDupQueueSiteFilter();
     renderDupQueueList();
 
     const total = dupQueueState.tasks.length;
-    const doneN = dupQueueState.tasks.filter(t => t.done).length;
-    const pendingN = total - doneN;
+    const doneN = dupQueueState.tasks.filter(t => getTaskQueueStatus(t) === 'done').length;
+    const pendingN = dupQueueState.tasks.filter(t => getTaskQueueStatus(t) === 'pending_review').length;
+    const queuedN = dupQueueState.tasks.filter(t => ['queued', 'running', 'waiting_quota'].includes(getTaskQueueStatus(t))).length;
     if (total === 0) {
         setDupQueueStatusMsg('⚠️ Nenhuma linha válida encontrada. Formatos aceitos: <code>2494 | Conta 01 | UTM-1 | bloco</code> ou legado <code>24572 1 - 5 países</code>.', 'warn');
     } else {
-        setDupQueueStatusMsg(`✅ Fila carregada (${_dqEsc(dupQueueState.sourceLabel)}): <strong>${pendingN} pendente(s)</strong> e <strong>${doneN} já feito(s) em verde</strong>.`, 'success');
+        setDupQueueStatusMsg(`✅ Fila carregada (${_dqEsc(dupQueueState.sourceLabel)}): <strong>${pendingN} aguardando seu OK</strong>${queuedN ? ` • <strong>${queuedN} na fila</strong>` : ''} • <strong>${doneN} já feito(s)</strong>.`, 'success');
     }
+}
+
+function mergeParsedTasksIntoQueue(parsed, sourceLabel = 'Adicionado à fila') {
+    const incoming = parsed?.tasks || [];
+    if (incoming.length === 0) {
+        setDupQueueStatusMsg('⚠️ Nenhuma linha nova válida encontrada para adicionar à fila.', 'warn');
+        return 0;
+    }
+    const existing = (dupQueueState.tasks || []).map(t => normalizeQueueTaskDefaults({ ...t }));
+    const existingKeys = new Set(existing.map(t => `${t.siteKey || normalizeSiteKey(t.site)}|${t.postId}|${t.accountNum}|${(t.campaignTarget || '').toUpperCase()}|${_dqNorm(t.rawAction)}`));
+    let added = 0;
+    incoming.forEach(nt => {
+        const k = `${nt.siteKey || normalizeSiteKey(nt.site)}|${nt.postId}|${nt.accountNum}|${(nt.campaignTarget || '').toUpperCase()}|${_dqNorm(nt.rawAction)}`;
+        if (existingKeys.has(k)) return;
+        existingKeys.add(k);
+        const normTask = normalizeQueueTaskDefaults({
+            ...nt,
+            id: `qt_${existing.length}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            orderIdx: existing.length
+        });
+        existing.push(normTask);
+        added++;
+    });
+    const sites = Array.from(new Set(existing.map(t => t.site).filter(Boolean)));
+    dupQueueState.tasks = existing;
+    dupQueueState.sites = sites;
+    dupQueueState.sourceLabel = sourceLabel;
+    saveDupQueueState();
+    populateDupQueueSiteFilter();
+    renderDupQueueList();
+    setDupQueueStatusMsg(`➕ <strong>${added} nova(s) tarefa(s)</strong> adicionada(s) à fila! Clique em <strong>🧭 Revisar &amp; Enfileirar</strong> para aprovar.`, added > 0 ? 'success' : 'info');
+    return added;
 }
 
 function populateDupQueueSiteFilter() {
@@ -609,6 +729,22 @@ function populateDupQueueSiteFilter() {
     }
 }
 
+function getQueueStatusBadgeHtml(status, task) {
+    if (status === 'done') return '<span class="studio-mini-badge ok">✅ Concluído</span>';
+    if (status === 'running') return '<span class="studio-mini-badge info">⚙️ Executando...</span>';
+    if (status === 'waiting_quota') return '<span class="studio-mini-badge warn">😴 Descansando Cota</span>';
+    if (status === 'queued') {
+        const remCount = task?.approvedConfig?.countriesToDuplicate?.length;
+        const suffix = task?.approvedConfig?.taskKind === 'reactivate'
+            ? ' (Reativar)'
+            : (remCount ? ` (${remCount} países)` : '');
+        return `<span class="studio-mini-badge info">🚀 Na Fila${suffix}</span>`;
+    }
+    if (status === 'error') return '<span class="studio-mini-badge err" style="background:rgba(239,68,68,0.18); color:#fca5a5; border-color:rgba(239,68,68,0.45);">⚠️ Erro</span>';
+    if (status === 'ignored') return '<span class="studio-mini-badge muted">🚫 Ignorado</span>';
+    return '<span class="studio-mini-badge warn">⏳ Aguarda OK</span>';
+}
+
 function renderDupQueueList() {
     const listEl = document.getElementById('dup-queue-list');
     const summaryEl = document.getElementById('dup-queue-summary-pills');
@@ -620,6 +756,8 @@ function renderDupQueueList() {
         if (bodyWrap) bodyWrap.classList.add('twod-hidden');
         listEl.innerHTML = '';
         if (summaryEl) summaryEl.innerHTML = '<span class="studio-mini-badge muted">Nenhuma lista carregada</span>';
+        renderDupQueueWorkerBar();
+        renderDupQueueErrorsSection();
         return;
     }
 
@@ -627,21 +765,36 @@ function renderDupQueueList() {
 
     const hideDoneChk = document.getElementById('dup-queue-hide-done');
     if (hideDoneChk) hideDoneChk.checked = dupQueueState.hideDone;
+    const statusSel = document.getElementById('dup-queue-status-filter');
+    if (statusSel) statusSel.value = dupQueueState.statusFilter || 'all';
 
-    const total = allTasks.length;
-    const doneCount = allTasks.filter(t => t.done).length;
-    const pendingCount = total - doneCount;
+    const doneCount = allTasks.filter(t => getTaskQueueStatus(t) === 'done').length;
+    const errorCount = allTasks.filter(t => getTaskQueueStatus(t) === 'error').length;
+    const queuedCount = allTasks.filter(t => ['queued', 'running', 'waiting_quota'].includes(getTaskQueueStatus(t))).length;
+    const reviewCount = allTasks.filter(t => getTaskQueueStatus(t) === 'pending_review').length;
 
     if (summaryEl) {
         summaryEl.innerHTML = `
-            <span class="studio-mini-badge warn">⏳ ${pendingCount} pendente(s)</span>
+            <span class="studio-mini-badge warn">⏳ ${reviewCount} aguarda OK</span>
+            ${queuedCount > 0 ? `<span class="studio-mini-badge info">🚀 ${queuedCount} na fila</span>` : ''}
             <span class="studio-mini-badge ok">✅ ${doneCount} concluído(s)</span>
+            ${errorCount > 0 ? `<span class="studio-mini-badge err" style="background:rgba(239,68,68,0.18); color:#fca5a5; border-color:rgba(239,68,68,0.45);">⚠️ ${errorCount} erro(s)</span>` : ''}
         `;
     }
 
     const qNorm = _dqNorm(dupQueueState.searchQuery || '');
+    const stFilter = dupQueueState.statusFilter || 'all';
     const filtered = allTasks.filter(t => {
-        if (dupQueueState.hideDone && t.done) return false;
+        const st = getTaskQueueStatus(t);
+        if (stFilter !== 'all') {
+            if (stFilter === 'queued') {
+                if (!['queued', 'running', 'waiting_quota'].includes(st)) return false;
+            } else if (st !== stFilter) {
+                return false;
+            }
+        } else if (dupQueueState.hideDone && (st === 'done' || st === 'ignored')) {
+            return false;
+        }
         if (dupQueueState.siteFilter !== 'all' && t.site !== dupQueueState.siteFilter) return false;
         if (qNorm) {
             const hay = _dqNorm(`${t.site} ${t.postId} ${t.accountNumPad} ${t.accountHint || ''} ${t.campaignTarget || ''} ${t.niche || ''} ${t.rawAction}`);
@@ -650,12 +803,16 @@ function renderDupQueueList() {
         return true;
     });
 
+    renderDupQueueWorkerBar();
+    renderDupQueueErrorsSection();
+
     if (filtered.length === 0) {
-        listEl.innerHTML = '<div class="text-muted" style="font-size:12px; padding:12px;">Nenhum item visível com os filtros atuais (desmarque "Ocultar verdes" se quiser rever os concluídos).</div>';
+        listEl.innerHTML = '<div class="text-muted" style="font-size:12px; padding:12px;">Nenhum item visível com os filtros atuais (desmarque "Ocultar concluídos" ou troque o filtro de status).</div>';
         return;
     }
 
     listEl.innerHTML = filtered.map(task => {
+        const st = getTaskQueueStatus(task);
         const matchedAcc = findMetaAccountForQueueTask(task);
         const isActive = dupQueueState.activeTaskId === task.id;
         const targetBadge = task.campaignTarget
@@ -673,14 +830,27 @@ function renderDupQueueList() {
         const badgesHtml = (task.actionSpec?.badges || []).map(b =>
             `<span class="dup-queue-chip is-${_dqEsc(b.kind)}">${_dqEsc(b.text)}</span>`
         ).join('');
+        const statusBadgeHtml = getQueueStatusBadgeHtml(st, task);
+
+        const rowActionBtns = st === 'running'
+            ? `<span class="studio-mini-badge info">⚙️ Rodando</span>`
+            : (st === 'queued' || st === 'waiting_quota'
+                ? `<button type="button" class="btn btn-outline btn-sm" onclick="removeTaskFromExecutionQueue('${_dqEsc(task.id)}')" title="Tirar da fila e voltar para revisão">↩️ Tirar da Fila</button>`
+                : (st === 'error'
+                    ? `<button type="button" class="btn btn-primary btn-sm" onclick="recheckQueueErrorTask('${_dqEsc(task.id)}')">🔄 Verificar</button>`
+                    : `<button type="button" class="btn btn-primary btn-sm" onclick="openQueueReviewWizard('${_dqEsc(task.id)}')">🧭 Revisar</button>
+                       <button type="button" class="btn btn-outline btn-sm" ${dupQueueState.preparing ? 'disabled' : ''} onclick="prepareDupQueueTask('${_dqEsc(task.id)}')" title="Carregar no formulário manual da tela">⚡ Tela</button>`
+                )
+            );
 
         return `
-            <div class="dup-queue-row ${task.done ? 'is-done' : ''} ${isActive ? 'is-active' : ''}" id="dup-queue-row-${_dqEsc(task.id)}">
+            <div class="dup-queue-row is-${_dqEsc(st)} ${isActive ? 'is-active' : ''}" id="dup-queue-row-${_dqEsc(task.id)}">
                 <label class="dup-queue-done-chk" title="${task.done ? 'Marcado como concluído (verde)' : 'Marcar como feito'}">
                     <input type="checkbox" ${task.done ? 'checked' : ''} onchange="toggleDupQueueTaskDone('${_dqEsc(task.id)}', this.checked)">
                 </label>
                 <div class="dup-queue-main">
                     <div class="dup-queue-top">
+                        ${statusBadgeHtml}
                         <span class="dup-queue-site-pill">${_dqEsc(task.site)}</span>
                         <strong class="dup-queue-postid">Post ${_dqEsc(task.postId)}</strong>
                         ${targetBadge}
@@ -691,10 +861,8 @@ function renderDupQueueList() {
                     <div class="dup-queue-action-txt">${_dqEsc(task.rawAction)}</div>
                     <div class="dup-queue-chips">${badgesHtml}</div>
                 </div>
-                <div class="dup-queue-actions">
-                    <button type="button" class="btn ${isActive ? 'btn-secondary' : 'btn-primary'} btn-sm" ${dupQueueState.preparing ? 'disabled' : ''} onclick="prepareDupQueueTask('${_dqEsc(task.id)}')">
-                        ${isActive ? '⚡ Recarregar' : '⚡ Preparar'}
-                    </button>
+                <div class="dup-queue-actions" style="display:flex; gap:6px; flex-wrap:wrap;">
+                    ${rowActionBtns}
                 </div>
             </div>
         `;
@@ -721,6 +889,12 @@ function onDupQueueSiteFilterChanged(val) {
     renderDupQueueList();
 }
 
+function onDupQueueStatusFilterChanged(val) {
+    dupQueueState.statusFilter = val || 'all';
+    saveDupQueueState();
+    renderDupQueueList();
+}
+
 function onDupQueueSearchInput(val) {
     dupQueueState.searchQuery = val || '';
     renderDupQueueList();
@@ -730,6 +904,7 @@ function toggleDupQueueTaskDone(taskId, isDone) {
     const t = (dupQueueState.tasks || []).find(x => x.id === taskId);
     if (!t) return;
     t.done = Boolean(isDone);
+    t.queueStatus = t.done ? 'done' : 'pending_review';
     saveDupQueueState();
     populateDupQueueSiteFilter();
     renderDupQueueList();
@@ -740,10 +915,15 @@ function toggleDupQueueTaskDone(taskId, isDone) {
 
 function clearDupQueue() {
     if ((dupQueueState.tasks || []).length > 0 && !confirm('Limpar a fila de campanhas carregada?')) return;
+    pauseQueueWorker();
+    _queueWizardState.open = false;
+    const wizBox = document.getElementById('dup-queue-wizard-box');
+    if (wizBox) wizBox.classList.add('twod-hidden');
     dupQueueState.tasks = [];
     dupQueueState.sites = [];
     dupQueueState.activeTaskId = '';
     dupQueueState.sourceLabel = '';
+    dupQueueState.statusFilter = 'all';
     try { localStorage.removeItem(DUP_QUEUE_STORAGE_KEY); } catch (_) { }
     const pasteEl = document.getElementById('dup-queue-paste-box');
     if (pasteEl) pasteEl.value = '';
@@ -803,7 +983,7 @@ function handleDupQueuePasteFromClipboard(e) {
     }
 }
 
-function loadDupQueueFromPasteBox() {
+function loadDupQueueFromPasteBox(mode = 'replace') {
     const pasteEl = document.getElementById('dup-queue-paste-box');
     const txt = (pasteEl?.value || '').trim();
     if (!txt) {
@@ -812,7 +992,11 @@ function loadDupQueueFromPasteBox() {
     }
     const paragraphs = txt.split(/\r?\n/).map(line => ({ text: line.trim(), is_green: false, is_orange: false })).filter(p => p.text);
     const parsed = parseDupQueueParagraphs(paragraphs, 'Texto colado');
-    applyParsedQueueResult(parsed, true);
+    if (mode === 'merge' && (dupQueueState.tasks || []).length > 0) {
+        mergeParsedTasksIntoQueue(parsed, 'Adicionado na fila');
+    } else {
+        applyParsedQueueResult(parsed, true);
+    }
 }
 
 // ========================================================
@@ -1235,17 +1419,18 @@ function importDupQueueFromExternal(payload = {}) {
                 const combinedParts = [prev.rawAction, nt.rawAction].join('; ').split(/\s*[;,]\s*/).filter(Boolean);
                 const uniqueActions = Array.from(new Set(combinedParts));
                 const nextRawAction = uniqueActions.join('; ');
-                merged[idx] = {
+                merged[idx] = normalizeQueueTaskDefaults({
                     ...prev,
                     accountHint: nt.accountHint || prev.accountHint,
                     niche: nt.niche || prev.niche,
                     rawAction: nextRawAction,
                     actionSpec: parseDupTaskActionSpec(nextRawAction),
-                    done: false
-                };
+                    done: false,
+                    queueStatus: prev.queueStatus === 'done' || prev.queueStatus === 'ignored' ? 'pending_review' : (prev.queueStatus || 'pending_review')
+                });
             } else {
                 indexByKey.set(k, merged.length);
-                merged.push({ ...nt, orderIdx: merged.length });
+                merged.push(normalizeQueueTaskDefaults({ ...nt, orderIdx: merged.length }));
             }
         });
 
@@ -1293,6 +1478,1362 @@ function handleExternalDupQueueMessage(event) {
     }
 }
 
+// ========================================================
+// MODO FILA AUTÔNOMA: REVISÃO GUIADA, WORKER & ERROS
+// ========================================================
+
+async function fetchAccountCampaignsIsolated(accountId, postIdHint = '') {
+    if (!accountId) return [];
+    const now = Date.now();
+    const cached = _queueMetaCache.campaignsByAcc[accountId];
+    let list = (cached && (now - cached.at) < 90000) ? [...cached.list] : null;
+
+    if (!list) {
+        let allCamps = [];
+        let nextUrl = `/${META_GRAPH_VERSION}/${accountId}/campaigns?fields=id,name,status,objective&limit=250`;
+        for (let page = 0; page < 2 && nextUrl; page++) {
+            const data = await metaGraphGet(nextUrl);
+            if (Array.isArray(data?.data) && data.data.length > 0) {
+                allCamps = allCamps.concat(data.data);
+            }
+            nextUrl = data?.paging?.next || null;
+        }
+        list = allCamps;
+        _queueMetaCache.campaignsByAcc[accountId] = { at: now, list: [...allCamps] };
+    }
+
+    if (postIdHint) {
+        const postRe = new RegExp(`(?:^|[^0-9])${postIdHint}(?:$|[^0-9])`);
+        if (!list.some(c => postRe.test(c?.name || ''))) {
+            try {
+                const filtering = JSON.stringify([{ field: 'name', operator: 'CONTAIN', value: String(postIdHint) }]);
+                const rem = await metaGraphGet(`/${META_GRAPH_VERSION}/${accountId}/campaigns?fields=id,name,status,objective&filtering=${encodeURIComponent(filtering)}&limit=50`);
+                const remoteList = Array.isArray(rem?.data) ? rem.data : [];
+                const seenIds = new Set(list.map(c => c.id));
+                remoteList.forEach(rc => {
+                    if (!seenIds.has(rc.id)) {
+                        list.push(rc);
+                        seenIds.add(rc.id);
+                    }
+                });
+                _queueMetaCache.campaignsByAcc[accountId] = { at: now, list: [...list] };
+            } catch (_) { }
+        }
+    }
+    return list;
+}
+
+async function fetchCampaignAdSetsIsolated(campaignId, forceRefresh = false) {
+    if (!campaignId) return [];
+    const now = Date.now();
+    const cached = _queueMetaCache.adsetsByCamp[campaignId];
+    if (!forceRefresh && cached && (now - cached.at) < 45000) {
+        return [...cached.list];
+    }
+    const data = await metaGraphGet(`/${META_GRAPH_VERSION}/${campaignId}/adsets?fields=id,name,daily_budget,start_time,end_time,targeting,status,dsa_beneficiary,dsa_payor,regional_regulated_categories,regional_regulation_identities&limit=100`);
+    const list = Array.isArray(data?.data) ? data.data : [];
+    _queueMetaCache.adsetsByCamp[campaignId] = { at: now, list: [...list] };
+    return list;
+}
+
+function pickBestBaseAdSetForQueue(adsetsList) {
+    if (!Array.isArray(adsetsList) || adsetsList.length === 0) return null;
+    const scoreOf = (a) => {
+        let s = a.status === 'ACTIVE' ? 200 : 0;
+        const n = _dqNorm(a.name || '');
+        if (/brasil|brazil|\bpt\b|portugues/.test(n)) s += 90;
+        else if (/estados unidos|eua|united states|\ben\b|ingles/.test(n)) s += 70;
+        const codes = (a.targeting?.geo_locations?.countries || []).map(c => String(c).toUpperCase());
+        if (codes.length === 1 && (codes[0] === 'BR' || codes[0] === 'US')) s += 40;
+        return s;
+    };
+    return [...adsetsList].sort((a, b) => scoreOf(b) - scoreOf(a))[0];
+}
+
+async function searchOneDriveCandidatePacksIsolated(query, forceRefresh = false) {
+    const cleanQ = String(query || '').trim();
+    if (!cleanQ) return [];
+    const normQ = _dqNorm(cleanQ);
+    if (!forceRefresh && Array.isArray(loadedPacksByNicheSlug?.[normQ]) && loadedPacksByNicheSlug[normQ].length > 0) {
+        return loadedPacksByNicheSlug[normQ];
+    }
+    try {
+        const q = `niche=${encodeURIComponent(cleanQ)}${forceRefresh ? '&refresh=true' : ''}`;
+        const resp = await apiFetch(`/api/onedrive/niche-packs?${q}`);
+        const data = await resp.json();
+        if (data?.success && Array.isArray(data.packs)) {
+            if (typeof loadedPacksByNicheSlug === 'object') loadedPacksByNicheSlug[normQ] = data.packs;
+            if (typeof loadedNichePacksMap === 'object') {
+                data.packs.forEach(p => {
+                    loadedNichePacksMap[p.pack_id || p.name] = p;
+                    loadedNichePacksMap[p.name] = p;
+                });
+            }
+            return data.packs;
+        }
+    } catch (_) { }
+    return [];
+}
+
+async function listOneDriveFoldersForWizard(forceRefresh = false) {
+    if (!forceRefresh && Array.isArray(_queueWizardState.allFolders) && _queueWizardState.allFolders.length > 0) {
+        return _queueWizardState.allFolders;
+    }
+    try {
+        const resp = await apiFetch(`/api/onedrive/folders${forceRefresh ? '?refresh=true' : ''}`);
+        const data = await resp.json();
+        if (data?.success && Array.isArray(data.folders)) {
+            _queueWizardState.allFolders = data.folders;
+            return data.folders;
+        }
+    } catch (_) { }
+    if (Array.isArray(oneDriveData?.niches) && oneDriveData.niches.length > 0) {
+        _queueWizardState.allFolders = oneDriveData.niches.map(n => ({ name: n.name }));
+        return _queueWizardState.allFolders;
+    }
+    return [];
+}
+
+async function resolveAutoOneDrivePackForTask(task, campObj) {
+    const campaignId = campObj?.id || '';
+    if (campaignId && typeof getCachedLinkedPackObj === 'function') {
+        const alreadyCached = getCachedLinkedPackObj(campaignId);
+        if (alreadyCached) return { pack: alreadyCached, candidates: [alreadyCached] };
+    }
+    if (campaignId && typeof campaignCreativesMap === 'object' && campaignCreativesMap[campaignId]?.niche_pack && typeof ensureLinkedPackHydrated === 'function') {
+        const hydrated = await ensureLinkedPackHydrated(campaignId, false);
+        if (hydrated) return { pack: hydrated, candidates: [hydrated] };
+    }
+
+    const nicheCandidates = Array.from(new Set([
+        task?.niche,
+        campObj ? extractNicheFromCampaign(campObj.name || '') : ''
+    ].map(s => String(s || '').trim()).filter(Boolean)));
+
+    for (const q of nicheCandidates) {
+        const packs = await searchOneDriveCandidatePacksIsolated(q, false);
+        if (packs.length > 0) {
+            const preferred = packs.find(p => _dqNorm(p.block || '') === 'a' || _dqNorm(p.block || '') === 'bloco a') || packs[0];
+            return { pack: preferred, candidates: packs };
+        }
+    }
+    return { pack: null, candidates: [] };
+}
+
+function buildMissingCountriesForBlock(blockId, adsetsList, campaignId, adsetObj, packObj) {
+    const blk = META_COUNTRY_BLOCKS?.[blockId];
+    if (!blk) return [];
+    const baseLang = adsetObj ? detectAdSetLanguage(adsetObj) : 'pt';
+    const out = [];
+    (blk.countries || []).forEach(c => {
+        if (findExistingAdSetForCountry(c, adsetsList)) return;
+        const lang = getCountryBlockLangCode(c, blk, baseLang);
+        const cr = isCreativeReadyForLang(campaignId, adsetObj, lang, packObj);
+        out.push({
+            ...c,
+            _blockId: blockId,
+            _blockTitle: blk.title,
+            _blockLangCode: blk.langCode,
+            _resolvedLang: lang,
+            _creativeReady: Boolean(cr.ready),
+            _checked: true
+        });
+    });
+    return out;
+}
+
+function computeWizardCountriesForTask(task, campaignId, adsetObj, adsetsList, packObj, blockOverride = null) {
+    const spec = task?.actionSpec || {};
+    const preserved = task?.approvedConfig?.countriesToDuplicate;
+    if (!blockOverride && Array.isArray(preserved) && preserved.length > 0) {
+        const remaining = preserved.filter(c => !findExistingAdSetForCountry(c, adsetsList));
+        if (remaining.length > 0) {
+            const baseLang = adsetObj ? detectAdSetLanguage(adsetObj) : 'pt';
+            return {
+                blockMode: remaining[0]._blockId || 'BLOCO-01',
+                countries: remaining.map(c => {
+                    const blk = META_COUNTRY_BLOCKS?.[c._blockId] || { langCode: c._blockLangCode };
+                    const lang = getCountryBlockLangCode(c, blk, baseLang);
+                    const cr = isCreativeReadyForLang(campaignId, adsetObj, lang, packObj);
+                    return {
+                        ...c,
+                        _resolvedLang: lang,
+                        _creativeReady: Boolean(cr.ready),
+                        _checked: true
+                    };
+                }),
+                reason: `${remaining.length} país(es) restante(s) preservado(s) para retomada/conferência.`
+            };
+        }
+    }
+
+    const blockIds = Object.keys(META_COUNTRY_BLOCKS || {}).filter(id => id !== 'BLOCO-OBS');
+    if (blockOverride && blockOverride !== 'ranked' && META_COUNTRY_BLOCKS?.[blockOverride]) {
+        const list = buildMissingCountriesForBlock(blockOverride, adsetsList, campaignId, adsetObj, packObj);
+        return {
+            blockMode: blockOverride,
+            countries: list,
+            reason: `${list.length} país(es) faltante(s) em ${META_COUNTRY_BLOCKS[blockOverride].title}.`
+        };
+    }
+
+    if (spec.hasBloco && !blockOverride) {
+        let bestReady = null;
+        let firstIncomplete = null;
+        blockIds.forEach(bId => {
+            const st = getBlockStats(bId, adsetsList);
+            const cr = getBlockCreativeSummary(bId, campaignId, adsetObj, packObj);
+            if (!st.isComplete) {
+                if (!firstIncomplete) firstIncomplete = bId;
+                if (!bestReady && (cr.status === 'ok' || cr.status === 'partial')) bestReady = bId;
+            }
+        });
+        const chosen = bestReady || firstIncomplete || 'BLOCO-01';
+        const list = buildMissingCountriesForBlock(chosen, adsetsList, campaignId, adsetObj, packObj);
+        return {
+            blockMode: chosen,
+            countries: list,
+            reason: `${META_COUNTRY_BLOCKS[chosen]?.title || chosen}: ${list.length} país(es) faltante(s).`
+        };
+    }
+
+    const targetCount = spec.countriesCount > 0 ? spec.countriesCount : 5;
+    const baseLang = adsetObj ? detectAdSetLanguage(adsetObj) : 'pt';
+    const candidates = [];
+    blockIds.forEach((bId, bIdx) => {
+        const blk = META_COUNTRY_BLOCKS[bId];
+        (blk?.countries || []).forEach((c, cIdx) => {
+            if (findExistingAdSetForCountry(c, adsetsList)) return;
+            const cLang = getCountryBlockLangCode(c, blk, baseLang);
+            const crReady = Boolean(isCreativeReadyForLang(campaignId, adsetObj, cLang, packObj)?.ready);
+            const isPriority = Boolean(c.priority);
+            const score = (crReady ? 1000 : 0) + (isPriority ? 200 : 0) - bIdx * 10 - cIdx;
+            candidates.push({
+                ...c,
+                _blockId: bId,
+                _blockTitle: blk.title,
+                _blockLangCode: blk.langCode,
+                _resolvedLang: cLang,
+                _creativeReady: crReady,
+                _score: score,
+                _checked: true
+            });
+        });
+    });
+    candidates.sort((a, b) => b._score - a._score);
+    const picked = candidates.slice(0, Math.max(1, targetCount));
+    return {
+        blockMode: 'ranked',
+        countries: picked,
+        reason: picked.length > 0
+            ? `${picked.length} país(es) prioritário(s)/pronto(s) selecionados.`
+            : 'Todos os países dos blocos já existem nesta campanha.'
+    };
+}
+
+function getNextPendingReviewTask(afterTaskId = '') {
+    const tasks = dupQueueState.tasks || [];
+    const pending = tasks.filter(t => getTaskQueueStatus(t) === 'pending_review');
+    if (pending.length === 0) return null;
+    if (!afterTaskId) return pending[0];
+    const idx = pending.findIndex(t => t.id === afterTaskId);
+    if (idx >= 0 && idx + 1 < pending.length) return pending[idx + 1];
+    return pending[0];
+}
+
+async function openQueueReviewWizard(taskId = '') {
+    if (!hasActiveMetaAuth()) {
+        setDupQueueStatusMsg('🔑 Conecte o token da Meta antes de revisar a fila.', 'warn');
+        return;
+    }
+    const targetTask = taskId
+        ? (dupQueueState.tasks || []).find(t => t.id === taskId)
+        : getNextPendingReviewTask();
+
+    const box = document.getElementById('dup-queue-wizard-box');
+    if (!targetTask) {
+        _queueWizardState.open = false;
+        if (box) box.classList.add('twod-hidden');
+        const queuedN = (dupQueueState.tasks || []).filter(t => ['queued', 'running', 'waiting_quota'].includes(getTaskQueueStatus(t))).length;
+        setDupQueueStatusMsg(queuedN > 0 ? `✅ Todos os itens foram revisados! ${queuedN} tarefa(s) na fila de execução.` : 'ℹ️ Não há tarefas pendentes aguardando revisão.', 'info');
+        return;
+    }
+
+    _queueWizardState.open = true;
+    _queueWizardState.loading = true;
+    _queueWizardState.taskId = targetTask.id;
+    _queueWizardState.loadError = '';
+    _queueWizardState.showFolderPicker = false;
+    _queueWizardState.taskKind = targetTask.actionSpec?.reactivate ? 'reactivate' : 'duplicate';
+    _queueWizardState.reactivateCount = targetTask.actionSpec?.reactivate?.count || 10;
+    _queueWizardState.scheduleMode = targetTask.approvedConfig?.launchChoice?.mode || 'instant';
+    _queueWizardState.scheduleDt = targetTask.approvedConfig?.launchChoice?.scheduleLocalDt || getNextTargetTimeLocalInput('01:00');
+    _queueWizardState.selectedPageOverride = targetTask.approvedConfig?.selectedPageOverride || 'auto';
+    renderQueueReviewWizard();
+
+    try {
+        const matchedAcc = (targetTask.approvedConfig?.accountId && (metaState.accounts || []).find(a => a.id === targetTask.approvedConfig.accountId))
+            || findMetaAccountForQueueTask(targetTask)
+            || (metaState.accounts || [])[0]
+            || null;
+        _queueWizardState.accountId = matchedAcc?.id || '';
+
+        if (!_queueWizardState.accountId) {
+            throw new Error('Nenhuma Conta de Anúncios Meta carregada para vincular esta tarefa.');
+        }
+
+        const campaigns = await fetchAccountCampaignsIsolated(_queueWizardState.accountId, targetTask.postId);
+        const postRe = new RegExp(`(?:^|[^0-9])${targetTask.postId}(?:$|[^0-9])`);
+        const sortedCamps = [...campaigns].sort((a, b) => {
+            const am = postRe.test(a.name || '') ? 1 : 0;
+            const bm = postRe.test(b.name || '') ? 1 : 0;
+            if (am !== bm) return bm - am;
+            return scoreCampaignForQueueTarget(b, targetTask.campaignTarget || '') - scoreCampaignForQueueTarget(a, targetTask.campaignTarget || '');
+        });
+        _queueWizardState.campaigns = sortedCamps;
+
+        const savedCampId = targetTask.approvedConfig?.campaignId;
+        const bestCamp = (savedCampId && sortedCamps.find(c => c.id === savedCampId))
+            || sortedCamps.find(c => postRe.test(c.name || ''))
+            || sortedCamps[0]
+            || null;
+
+        await hydrateWizardCampaignContext(bestCamp?.id || '', targetTask, false);
+    } catch (e) {
+        _queueWizardState.loadError = e.message || String(e);
+    } finally {
+        _queueWizardState.loading = false;
+        renderQueueReviewWizard();
+        document.getElementById('dup-queue-wizard-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+}
+
+async function hydrateWizardCampaignContext(campaignId, taskObj = null, reRender = true) {
+    const task = taskObj || (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    _queueWizardState.campaignId = campaignId || '';
+    if (!campaignId) {
+        _queueWizardState.adsets = [];
+        _queueWizardState.adsetId = '';
+        _queueWizardState.selectedCountries = [];
+        if (reRender) renderQueueReviewWizard();
+        return;
+    }
+
+    const campObj = (_queueWizardState.campaigns || []).find(c => c.id === campaignId);
+    const [adsets, pages, packRes] = await Promise.all([
+        fetchCampaignAdSetsIsolated(campaignId, false),
+        (typeof loadDupPromotePages === 'function' ? loadDupPromotePages(_queueWizardState.accountId).catch(() => []) : Promise.resolve([])),
+        resolveAutoOneDrivePackForTask(task, campObj)
+    ]);
+
+    _queueWizardState.adsets = adsets;
+    _queueWizardState.promotePages = Array.isArray(pages) ? pages : [];
+    _queueWizardState.pausedAdSetsCount = adsets.filter(a => a.status === 'PAUSED').length;
+
+    const savedAdSetId = task?.approvedConfig?.adsetId;
+    const baseAdSet = (savedAdSetId && adsets.find(a => a.id === savedAdSetId)) || pickBestBaseAdSetForQueue(adsets);
+    _queueWizardState.adsetId = baseAdSet?.id || '';
+    _queueWizardState.packObj = packRes.pack;
+    _queueWizardState.candidatePacks = packRes.candidates || [];
+
+    if (_queueWizardState.taskKind === 'duplicate') {
+        const calc = computeWizardCountriesForTask(task, campaignId, baseAdSet, adsets, packRes.pack, null);
+        _queueWizardState.selectedBlockId = calc.blockMode;
+        _queueWizardState.selectedCountries = calc.countries;
+    } else {
+        _queueWizardState.selectedCountries = [];
+    }
+
+    if (reRender) renderQueueReviewWizard();
+}
+
+function renderQueueReviewWizard() {
+    const box = document.getElementById('dup-queue-wizard-box');
+    if (!box) return;
+    if (!_queueWizardState.open) {
+        box.classList.add('twod-hidden');
+        box.innerHTML = '';
+        return;
+    }
+    box.classList.remove('twod-hidden');
+
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    if (!task) {
+        _queueWizardState.open = false;
+        box.classList.add('twod-hidden');
+        return;
+    }
+
+    const pendingTotal = (dupQueueState.tasks || []).filter(t => getTaskQueueStatus(t) === 'pending_review').length;
+    const headerTitle = `🧭 Revisão Guiada — [${_dqEsc(task.site)}] Post ${_dqEsc(task.postId)} ${task.campaignTarget ? `(${_dqEsc(task.campaignTarget)})` : ''}`;
+
+    if (_queueWizardState.loading) {
+        box.innerHTML = `
+            <div class="dup-queue-wizard-head">
+                <div>
+                    <strong style="font-size:14px; color:#f8fafc;">${headerTitle}</strong>
+                    <div class="text-muted" style="font-size:12px; margin-top:3px;">Ação da fila: ${_dqEsc(task.rawAction)}${task.niche ? ` • Nicho: ${_dqEsc(task.niche)}` : ''}</div>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" onclick="closeQueueReviewWizard()">✕ Fechar</button>
+            </div>
+            <div style="padding:18px; text-align:center; color:#93c5fd; font-size:13px;">
+                ⏳ Consultando Conta, Campanha, Conjuntos e Criativos do OneDrive sem interferir na fila em execução...
+            </div>
+        `;
+        return;
+    }
+
+    const accOpts = (metaState.accounts || []).map(a =>
+        `<option value="${_dqEsc(a.id)}" ${a.id === _queueWizardState.accountId ? 'selected' : ''}>${_dqEsc(a.name)}</option>`
+    ).join('');
+
+    const campOpts = _queueWizardState.campaigns.length > 0
+        ? _queueWizardState.campaigns.map(c => `<option value="${_dqEsc(c.id)}" ${c.id === _queueWizardState.campaignId ? 'selected' : ''}>${c.status === 'ACTIVE' ? '🟢' : '⏸️'} ${_dqEsc(c.name)}</option>`).join('')
+        : '<option value="">Nenhuma campanha encontrada nesta conta</option>';
+
+    const errBanner = _queueWizardState.loadError
+        ? `<div style="margin-bottom:10px; padding:9px 12px; border-radius:8px; background:rgba(239,68,68,0.16); border:1px solid rgba(239,68,68,0.45); color:#fecaca; font-size:12px;">⚠️ ${_dqEsc(_queueWizardState.loadError)}</div>`
+        : '';
+
+    const campObj = (_queueWizardState.campaigns || []).find(c => c.id === _queueWizardState.campaignId) || null;
+    let actionDetailsHtml = '';
+    if (_queueWizardState.taskKind === 'reactivate') {
+        const pausedSets = (_queueWizardState.adsets || []).filter(a => a.status === 'PAUSED');
+        const preview = pausedSets.slice(0, 8).map(a => `<span class="dup-queue-niche-pill">⏸️ ${_dqEsc(a.name)}</span>`).join(' ');
+        actionDetailsHtml = `
+            <div class="dup-queue-wizard-section" style="grid-column: 1 / -1;">
+                <label class="wiz-lbl">▶️ Reativar Conjuntos Pausados (não precisa de vídeo)</label>
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+                    <span>Pausados encontrados na campanha: <strong>${pausedSets.length}</strong></span>
+                    <label style="font-size:12px;">Quantidade para ligar em ACTIVE:
+                        <input type="text" id="wiz-reactivate-count" class="twod-input" style="width:90px; display:inline-block; padding:4px 8px; margin-left:4px;" value="${_dqEsc(String(_queueWizardState.reactivateCount))}" oninput="onWizardReactivateCountInput(this.value)">
+                    </label>
+                    <span class="text-muted" style="font-size:11.5px;">(digite número ex: <code>5</code>, <code>10</code> ou <code>all</code>)</span>
+                </div>
+                <div style="display:flex; gap:5px; flex-wrap:wrap;">${preview || '<span class="text-muted">Nenhum conjunto PAUSED nesta campanha.</span>'}</div>
+            </div>
+        `;
+    } else {
+        const adsetOpts = _queueWizardState.adsets.length > 0
+            ? _queueWizardState.adsets.map(a => {
+                const l = detectAdSetLanguage(a).toUpperCase();
+                return `<option value="${_dqEsc(a.id)}" ${a.id === _queueWizardState.adsetId ? 'selected' : ''}>${a.status === 'ACTIVE' ? '🟢' : '⏸️'} [${l}] ${_dqEsc(a.name)}</option>`;
+            }).join('')
+            : '<option value="">Nenhum conjunto base</option>';
+
+        const baseAdSetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+        const baseLang = baseAdSetObj ? detectAdSetLanguage(baseAdSetObj) : 'pt';
+        const checkedCountries = _queueWizardState.selectedCountries.filter(c => c._checked);
+        const needDiffLangs = Array.from(new Set(checkedCountries.map(c => c._resolvedLang).filter(l => l && l !== baseLang)));
+        const missingVideoLangs = needDiffLangs.filter(l => {
+            const pRes = isCreativeReadyForLang(_queueWizardState.campaignId, baseAdSetObj, l, _queueWizardState.packObj);
+            return !pRes.ready;
+        });
+
+        const packNameLabel = _queueWizardState.packObj
+            ? `✅ <strong>${_dqEsc(_queueWizardState.packObj.name)}</strong> (${(_queueWizardState.packObj.languages || []).join(', ') || 'OneDrive'})`
+            : (needDiffLangs.length === 0
+                ? 'ℹ️ Mesmo idioma do conjunto base (clonagem direta sem vídeo extra).'
+                : '<span style="color:#fbbf24;">⚠️ Nenhum pacote OneDrive vinculado automaticamente. Busque abaixo:</span>');
+
+        const candOpts = (_queueWizardState.candidatePacks || []).map((p, idx) =>
+            `<option value="${idx}" ${_queueWizardState.packObj && (_queueWizardState.packObj.pack_id || _queueWizardState.packObj.name) === (p.pack_id || p.name) ? 'selected' : ''}>📁 ${_dqEsc(p.name)}${p.block ? ` [Bloco ${p.block}]` : ''} (${(p.languages || []).join(', ')})</option>`
+        ).join('');
+
+        const blockIds = Object.keys(META_COUNTRY_BLOCKS || {}).filter(id => id !== 'BLOCO-OBS');
+        const blockOpts = [
+            `<option value="ranked" ${_queueWizardState.selectedBlockId === 'ranked' ? 'selected' : ''}>⭐ Seleção Automática (${task.actionSpec?.countriesCount || 5} países prioritários)</option>`,
+            ...blockIds.map(bId => `<option value="${_dqEsc(bId)}" ${_queueWizardState.selectedBlockId === bId ? 'selected' : ''}>${_dqEsc(META_COUNTRY_BLOCKS[bId].title)}</option>`)
+        ].join('');
+
+        const countryChipsHtml = _queueWizardState.selectedCountries.length > 0
+            ? _queueWizardState.selectedCountries.map((c, idx) => {
+                const videoMark = c._resolvedLang === baseLang ? '🎯' : (c._creativeReady ? '🎬' : '⏳');
+                return `
+                    <label class="dup-queue-wiz-country-pill ${c._checked ? '' : 'is-unchecked'}" title="Idioma: ${(c._resolvedLang || '').toUpperCase()} (${c._creativeReady || c._resolvedLang === baseLang ? 'Criativo OK' : 'Sem vídeo'})">
+                        <input type="checkbox" ${c._checked ? 'checked' : ''} onchange="toggleWizardCountryAt(${idx}, this.checked)">
+                        <span>${videoMark} ${_dqEsc(c.adSetName)}</span>
+                    </label>
+                `;
+            }).join('')
+            : '<div class="text-muted" style="font-size:12px;">Todos os países deste bloco já foram criados nesta campanha.</div>';
+
+        const pageOpts = [
+            '<option value="auto">🤖 Automática (do anúncio base + fallback autorizado)</option>',
+            ...(_queueWizardState.promotePages || []).map(pg =>
+                `<option value="${_dqEsc(pg.id)}" ${String(_queueWizardState.selectedPageOverride) === String(pg.id) ? 'selected' : ''}>📄 ${_dqEsc(pg.name)} (${_dqEsc(pg.id)})</option>`
+            )
+        ].join('');
+
+        actionDetailsHtml = `
+            <div class="dup-queue-wizard-section">
+                <label class="wiz-lbl">📦 Conjunto Base (${baseLang.toUpperCase()}) &amp; Página</label>
+                <select class="twod-select" style="margin-bottom:8px; font-size:12.5px;" onchange="onWizardAdSetChanged(this.value)">${adsetOpts}</select>
+                <select class="twod-select" style="font-size:12px;" onchange="_queueWizardState.selectedPageOverride = this.value">${pageOpts}</select>
+            </div>
+            <div class="dup-queue-wizard-section">
+                <label class="wiz-lbl">⏰ Quando Iniciar na Fila</label>
+                <select class="twod-select" style="font-size:12.5px; margin-bottom:6px;" onchange="onWizardScheduleModeChanged(this.value)">
+                    <option value="instant" ${_queueWizardState.scheduleMode === 'instant' ? 'selected' : ''}>⚡ Ligar Agora (ACTIVE imediato)</option>
+                    <option value="paused" ${_queueWizardState.scheduleMode === 'paused' ? 'selected' : ''}>⏸️ Criar Pausado (PAUSED)</option>
+                    <option value="scheduled" ${_queueWizardState.scheduleMode === 'scheduled' ? 'selected' : ''}>🌙 Programar Horário (ex: 01:00)</option>
+                </select>
+                <div id="wiz-sched-dt-wrap" class="${_queueWizardState.scheduleMode === 'scheduled' ? '' : 'twod-hidden'}" style="display:flex; gap:6px; align-items:center;">
+                    <input type="datetime-local" id="wiz-schedule-dt" class="twod-input" style="font-size:12px; padding:4px 8px;" value="${_dqEsc(_queueWizardState.scheduleDt)}" onchange="_queueWizardState.scheduleDt = this.value">
+                    <button type="button" class="btn-chip" onclick="applyWizardTimePreset('01:00')">01:00</button>
+                    <button type="button" class="btn-chip" onclick="applyWizardTimePreset('04:00')">04:00</button>
+                </div>
+            </div>
+            <div class="dup-queue-wizard-section" style="grid-column: 1 / -1;">
+                <label class="wiz-lbl">🎬 Criativos do OneDrive (Nicho: ${_dqEsc(task.niche || (campObj ? extractNicheFromCampaign(campObj.name || '') : ''))})</label>
+                <div style="margin-bottom:6px;">${packNameLabel}</div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                    <input type="text" id="wiz-onedrive-search" class="twod-input" style="flex:1; min-width:170px; padding:5px 9px; font-size:12px;" placeholder="Buscar outra pasta (ex: InternetSatelite 20.11)..." value="${_dqEsc(task.niche || '')}">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="searchWizardOneDrivePacks()">🔎 Buscar Pacote</button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="listWizardAllOneDriveFolders()">📂 Listar Pastas</button>
+                    ${_queueWizardState.candidatePacks.length > 0 ? `<select class="twod-select" style="max-width:290px; padding:5px 8px; font-size:12px;" onchange="selectWizardCandidatePack(this.value)">${candOpts}</select>` : ''}
+                </div>
+                ${_queueWizardState.showFolderPicker && _queueWizardState.allFolders.length > 0 ? `
+                    <div style="margin-top:8px; max-height:130px; overflow-y:auto; display:flex; flex-wrap:wrap; gap:5px; padding:6px; background:rgba(15,23,42,0.55); border-radius:7px;">
+                        ${_queueWizardState.allFolders.map(f => `<button type="button" class="btn-chip" onclick="pickWizardOneDriveFolder('${_dqEsc(f.name)}')">📁 ${_dqEsc(f.name)}</button>`).join('')}
+                    </div>
+                ` : ''}
+                ${missingVideoLangs.length > 0 ? `<div style="margin-top:6px; font-size:11.5px; color:#fbbf24;">⚠️ Faltam vídeos prontos para idioma(s): <strong>${missingVideoLangs.map(l => l.toUpperCase()).join(', ')}</strong>. Se aprovar assim, esses idiomas não terão criativos enviados até vincular o pacote.</div>` : ''}
+            </div>
+            <div class="dup-queue-wizard-section" style="grid-column: 1 / -1;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                    <label class="wiz-lbl" style="margin:0;">🌍 Países para Duplicar (${checkedCountries.length} selecionado(s))</label>
+                    <select class="twod-select" style="max-width:300px; padding:4px 8px; font-size:12px;" onchange="onWizardBlockChanged(this.value)">${blockOpts}</select>
+                </div>
+                <div class="dup-queue-wizard-countries">${countryChipsHtml}</div>
+            </div>
+        `;
+    }
+
+    const prevErrNote = task.errorInfo?.message
+        ? `<div style="margin-bottom:10px; padding:8px 12px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); color:#fde68a; font-size:12px;">🔁 <strong>Reverificando erro anterior (${_dqEsc(task.errorInfo.time || '')}):</strong> ${_dqEsc(task.errorInfo.message)}</div>`
+        : '';
+
+    box.innerHTML = `
+        <div class="dup-queue-wizard-head">
+            <div>
+                <strong style="font-size:14px; color:#f8fafc;">${headerTitle}</strong>
+                <div class="text-muted" style="font-size:12px; margin-top:3px;">
+                    Pedido: <strong>${_dqEsc(task.rawAction)}</strong> • Faltam revisar: <strong>${pendingTotal}</strong>
+                </div>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="closeQueueReviewWizard()">✕ Fechar Assistente</button>
+        </div>
+        ${errBanner}
+        ${prevErrNote}
+        <div class="dup-queue-wizard-grid">
+            <div class="dup-queue-wizard-section">
+                <label class="wiz-lbl">🏦 Conta de Anúncios</label>
+                <select class="twod-select" style="font-size:12.5px;" onchange="onWizardAccountChanged(this.value)">${accOpts}</select>
+            </div>
+            <div class="dup-queue-wizard-section">
+                <label class="wiz-lbl">🎯 Campanha de Destino</label>
+                <select class="twod-select" style="font-size:12.5px;" onchange="onWizardCampaignChanged(this.value)">${campOpts}</select>
+            </div>
+            ${actionDetailsHtml}
+        </div>
+        <div class="dup-queue-wizard-footer">
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline btn-sm" onclick="skipQueueReviewItem()">⏭️ Pular p/ Depois</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="ignoreQueueTaskFromWizard()">🚫 Ignorar Item</button>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" onclick="approveQueueReviewItem(true)">✅ OK — Mandar pra Fila &amp; Próximo ➔</button>
+            </div>
+        </div>
+    `;
+}
+
+function closeQueueReviewWizard() {
+    _queueWizardState.open = false;
+    renderQueueReviewWizard();
+}
+
+async function onWizardAccountChanged(accountId) {
+    _queueWizardState.accountId = accountId;
+    _queueWizardState.loading = true;
+    renderQueueReviewWizard();
+    try {
+        const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+        const campaigns = await fetchAccountCampaignsIsolated(accountId, task?.postId || '');
+        const postRe = task?.postId ? new RegExp(`(?:^|[^0-9])${task.postId}(?:$|[^0-9])`) : null;
+        _queueWizardState.campaigns = [...campaigns].sort((a, b) => {
+            const am = postRe && postRe.test(a.name || '') ? 1 : 0;
+            const bm = postRe && postRe.test(b.name || '') ? 1 : 0;
+            if (am !== bm) return bm - am;
+            return scoreCampaignForQueueTarget(b, task?.campaignTarget || '') - scoreCampaignForQueueTarget(a, task?.campaignTarget || '');
+        });
+        const bestCamp = _queueWizardState.campaigns[0] || null;
+        await hydrateWizardCampaignContext(bestCamp?.id || '', task, false);
+    } finally {
+        _queueWizardState.loading = false;
+        renderQueueReviewWizard();
+    }
+}
+
+async function onWizardCampaignChanged(campaignId) {
+    _queueWizardState.loading = true;
+    renderQueueReviewWizard();
+    try {
+        await hydrateWizardCampaignContext(campaignId, null, false);
+    } finally {
+        _queueWizardState.loading = false;
+        renderQueueReviewWizard();
+    }
+}
+
+function onWizardAdSetChanged(adsetId) {
+    _queueWizardState.adsetId = adsetId;
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    const adsetObj = _queueWizardState.adsets.find(a => a.id === adsetId) || null;
+    if (_queueWizardState.taskKind === 'duplicate') {
+        const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
+        _queueWizardState.selectedCountries = calc.countries;
+    }
+    renderQueueReviewWizard();
+}
+
+function onWizardBlockChanged(blockId) {
+    _queueWizardState.selectedBlockId = blockId;
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+    const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, blockId);
+    _queueWizardState.selectedCountries = calc.countries;
+    renderQueueReviewWizard();
+}
+
+function toggleWizardCountryAt(idx, checked) {
+    if (_queueWizardState.selectedCountries[idx]) {
+        _queueWizardState.selectedCountries[idx]._checked = Boolean(checked);
+    }
+    renderQueueReviewWizard();
+}
+
+function onWizardReactivateCountInput(val) {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean === 'all' || clean === 'todos') {
+        _queueWizardState.reactivateCount = 'all';
+    } else {
+        const n = parseInt(clean, 10);
+        if (n > 0) _queueWizardState.reactivateCount = n;
+    }
+}
+
+function onWizardScheduleModeChanged(mode) {
+    _queueWizardState.scheduleMode = mode || 'instant';
+    if (_queueWizardState.scheduleMode === 'scheduled' && !_queueWizardState.scheduleDt) {
+        _queueWizardState.scheduleDt = getNextTargetTimeLocalInput('01:00');
+    }
+    renderQueueReviewWizard();
+}
+
+function applyWizardTimePreset(hhmm) {
+    _queueWizardState.scheduleMode = 'scheduled';
+    _queueWizardState.scheduleDt = getNextTargetTimeLocalInput(hhmm || '01:00');
+    renderQueueReviewWizard();
+}
+
+async function searchWizardOneDrivePacks(customQuery = null) {
+    const q = customQuery !== null ? String(customQuery).trim() : (document.getElementById('wiz-onedrive-search')?.value || '').trim();
+    if (!q) {
+        await listWizardAllOneDriveFolders();
+        return;
+    }
+    _queueWizardState.loadError = '';
+    const packs = await searchOneDriveCandidatePacksIsolated(q, true);
+    if (packs.length > 0) {
+        _queueWizardState.candidatePacks = packs;
+        _queueWizardState.packObj = packs[0];
+        _queueWizardState.showFolderPicker = false;
+        const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+        const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+        if (_queueWizardState.taskKind === 'duplicate') {
+            const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
+            _queueWizardState.selectedCountries = calc.countries;
+        }
+    } else {
+        _queueWizardState.loadError = `Nenhum pacote encontrado no OneDrive para "${q}". Tente outro termo ou clique em "📂 Listar Pastas".`;
+    }
+    renderQueueReviewWizard();
+}
+
+async function listWizardAllOneDriveFolders() {
+    _queueWizardState.loadError = '';
+    const folders = await listOneDriveFoldersForWizard(false);
+    if (folders.length === 0) {
+        _queueWizardState.loadError = 'Nenhuma pasta encontrada no OneDrive (verifique a conexão nas Configurações).';
+    } else {
+        _queueWizardState.showFolderPicker = !_queueWizardState.showFolderPicker;
+    }
+    renderQueueReviewWizard();
+}
+
+async function pickWizardOneDriveFolder(folderName) {
+    const inp = document.getElementById('wiz-onedrive-search');
+    if (inp) inp.value = folderName;
+    await searchWizardOneDrivePacks(folderName);
+}
+
+function selectWizardCandidatePack(idxStr) {
+    const pack = _queueWizardState.candidatePacks[parseInt(idxStr, 10)];
+    if (!pack) return;
+    _queueWizardState.packObj = pack;
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+    if (_queueWizardState.taskKind === 'duplicate') {
+        const calc = computeWizardCountriesForTask(task, _queueWizardState.campaignId, adsetObj, _queueWizardState.adsets, _queueWizardState.packObj, _queueWizardState.selectedBlockId);
+        _queueWizardState.selectedCountries = calc.countries;
+    }
+    renderQueueReviewWizard();
+}
+
+function buildWizardLaunchChoice() {
+    if (_queueWizardState.scheduleMode === 'scheduled') {
+        const dtVal = (document.getElementById('wiz-schedule-dt')?.value || _queueWizardState.scheduleDt || '').trim();
+        if (!dtVal) throw new Error('Selecione a data/hora da programação.');
+        return {
+            launchChoice: {
+                mode: 'scheduled',
+                scheduleLocalDt: dtVal,
+                metaStartTimeIso: formatMetaStartTimeIso(dtVal),
+                schedulePtBr: formatPtBrDateTime(dtVal),
+                autoActive: true
+            },
+            initialStatus: 'ACTIVE'
+        };
+    }
+    return {
+        launchChoice: { mode: 'instant', scheduleLocalDt: '', metaStartTimeIso: '', schedulePtBr: '', autoActive: false },
+        initialStatus: _queueWizardState.scheduleMode === 'paused' ? 'PAUSED' : 'ACTIVE'
+    };
+}
+
+async function approveQueueReviewItem(advanceNext = true) {
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    if (!task) return;
+    if (!_queueWizardState.accountId || !_queueWizardState.campaignId) {
+        _queueWizardState.loadError = 'Selecione Conta e Campanha antes de enviar para a fila.';
+        renderQueueReviewWizard();
+        return;
+    }
+    const campObj = _queueWizardState.campaigns.find(c => c.id === _queueWizardState.campaignId) || null;
+    const accObj = (metaState.accounts || []).find(a => a.id === _queueWizardState.accountId) || null;
+
+    let approvedConfig = null;
+    if (_queueWizardState.taskKind === 'reactivate') {
+        approvedConfig = {
+            taskKind: 'reactivate',
+            accountId: _queueWizardState.accountId,
+            accountName: accObj?.name || _queueWizardState.accountId,
+            campaignId: _queueWizardState.campaignId,
+            campaignName: campObj?.name || _queueWizardState.campaignId,
+            reactivateCount: _queueWizardState.reactivateCount || 10,
+            approvedAt: new Date().toLocaleTimeString('pt-BR', { hour12: false })
+        };
+    } else {
+        const checkedCountries = _queueWizardState.selectedCountries.filter(c => c._checked);
+        if (!_queueWizardState.adsetId) {
+            _queueWizardState.loadError = 'Selecione um Conjunto Base para duplicar.';
+            renderQueueReviewWizard();
+            return;
+        }
+        if (checkedCountries.length === 0) {
+            _queueWizardState.loadError = 'Marque pelo menos 1 país para duplicar.';
+            renderQueueReviewWizard();
+            return;
+        }
+        let launchData;
+        try {
+            launchData = buildWizardLaunchChoice();
+        } catch (e) {
+            _queueWizardState.loadError = e.message;
+            renderQueueReviewWizard();
+            return;
+        }
+        const adsetObj = _queueWizardState.adsets.find(a => a.id === _queueWizardState.adsetId) || null;
+        if (_queueWizardState.packObj && typeof linkCampaignToPack === 'function') {
+            linkCampaignToPack(_queueWizardState.campaignId, _queueWizardState.packObj).catch(() => {});
+        }
+        approvedConfig = {
+            taskKind: 'duplicate',
+            accountId: _queueWizardState.accountId,
+            accountName: accObj?.name || _queueWizardState.accountId,
+            campaignId: _queueWizardState.campaignId,
+            campaignName: campObj?.name || _queueWizardState.campaignId,
+            adsetId: _queueWizardState.adsetId,
+            adsetName: adsetObj?.name || _queueWizardState.adsetId,
+            nicheSlug: task.niche || (campObj ? extractNicheFromCampaign(campObj.name || '') : ''),
+            linkedPackId: _queueWizardState.packObj?.pack_id || _queueWizardState.packObj?.name || '',
+            linkedPackName: _queueWizardState.packObj?.name || '',
+            countriesToDuplicate: checkedCountries.map(c => ({
+                code: c.code,
+                adSetName: c.adSetName,
+                langCode: c.langCode,
+                langName: c.langName,
+                priority: Boolean(c.priority),
+                _blockId: c._blockId,
+                _blockTitle: c._blockTitle,
+                _blockLangCode: c._blockLangCode
+            })),
+            launchChoice: launchData.launchChoice,
+            initialStatus: launchData.initialStatus,
+            nameFormat: _queueWizardState.nameFormat || 'country_only',
+            selectedPageOverride: _queueWizardState.selectedPageOverride || 'auto',
+            approvedAt: new Date().toLocaleTimeString('pt-BR', { hour12: false })
+        };
+    }
+
+    task.done = false;
+    task.queueStatus = 'queued';
+    task.approvedConfig = approvedConfig;
+    task.errorInfo = null;
+    task.waitingNote = '';
+    saveDupQueueState();
+    renderDupQueueList();
+
+    startQueueWorker(false);
+
+    if (advanceNext) {
+        const nextTask = getNextPendingReviewTask(task.id);
+        if (nextTask) {
+            await openQueueReviewWizard(nextTask.id);
+        } else {
+            closeQueueReviewWizard();
+            setDupQueueStatusMsg('✅ Todos os itens revisados foram enfileirados! Acompanhe na barra da fila acima.', 'success');
+        }
+    } else {
+        closeQueueReviewWizard();
+    }
+}
+
+function skipQueueReviewItem() {
+    const nextTask = getNextPendingReviewTask(_queueWizardState.taskId);
+    if (!nextTask || nextTask.id === _queueWizardState.taskId) {
+        closeQueueReviewWizard();
+        return;
+    }
+    openQueueReviewWizard(nextTask.id);
+}
+
+function ignoreQueueTaskFromWizard() {
+    const task = (dupQueueState.tasks || []).find(t => t.id === _queueWizardState.taskId);
+    if (!task) return;
+    task.done = false;
+    task.queueStatus = 'ignored';
+    saveDupQueueState();
+    renderDupQueueList();
+    const nextTask = getNextPendingReviewTask();
+    if (nextTask) openQueueReviewWizard(nextTask.id);
+    else closeQueueReviewWizard();
+}
+
+function removeTaskFromExecutionQueue(taskId) {
+    const task = (dupQueueState.tasks || []).find(t => t.id === taskId);
+    if (!task || getTaskQueueStatus(task) === 'running') return;
+    task.queueStatus = 'pending_review';
+    saveDupQueueState();
+    renderDupQueueList();
+}
+
+function renderDupQueueWorkerBar() {
+    const bar = document.getElementById('dup-queue-worker-bar');
+    if (!bar) return;
+    const allTasks = dupQueueState.tasks || [];
+    if (allTasks.length === 0) {
+        bar.classList.add('twod-hidden');
+        return;
+    }
+    bar.classList.remove('twod-hidden');
+
+    const queuedN = allTasks.filter(t => ['queued', 'running', 'waiting_quota'].includes(getTaskQueueStatus(t))).length;
+    const reviewN = allTasks.filter(t => getTaskQueueStatus(t) === 'pending_review').length;
+    const badgeEl = document.getElementById('dup-queue-worker-badge');
+    const msgEl = document.getElementById('dup-queue-worker-msg');
+    const startBtn = document.getElementById('btn-dup-queue-start-worker');
+    const pauseBtn = document.getElementById('btn-dup-queue-pause-worker');
+    const skipBtn = document.getElementById('btn-dup-queue-skip-rest');
+    const wizBtn = document.getElementById('btn-dup-queue-wizard');
+
+    if (wizBtn) {
+        wizBtn.textContent = reviewN > 0 ? `🧭 Revisar & Enfileirar (${reviewN})` : '🧭 Revisar Fila';
+    }
+
+    bar.classList.remove('is-running', 'is-resting');
+    if (_queueWorker.resting) {
+        bar.classList.add('is-resting');
+        const secs = Math.max(0, Math.ceil((_queueWorker.restEndsAtMs - Date.now()) / 1000));
+        if (badgeEl) {
+            badgeEl.className = 'studio-mini-badge warn';
+            badgeEl.textContent = `😴 Descansando (${secs}s)`;
+        }
+        if (msgEl) msgEl.textContent = _queueWorker.restReason || `Aguardando alívio da cota Meta API (${secs}s restantes)...`;
+        if (startBtn) startBtn.classList.add('twod-hidden');
+        if (pauseBtn) pauseBtn.classList.remove('twod-hidden');
+        if (skipBtn) skipBtn.classList.toggle('twod-hidden', !_queueWorker.restBypassAllowed);
+        return;
+    }
+
+    if (_queueWorker.running) {
+        bar.classList.add('is-running');
+        const cur = allTasks.find(t => t.id === _queueWorker.currentTaskId);
+        if (badgeEl) {
+            badgeEl.className = 'studio-mini-badge ok';
+            badgeEl.textContent = '⚙️ Fila Rodando';
+        }
+        if (msgEl) {
+            msgEl.textContent = cur
+                ? `Executando [${cur.site}] Post ${cur.postId} (${cur.rawAction}) • ${queuedN} restante(s) na fila.`
+                : `Processando fila (${queuedN} na fila)...`;
+        }
+        if (startBtn) startBtn.classList.add('twod-hidden');
+        if (pauseBtn) pauseBtn.classList.remove('twod-hidden');
+        if (skipBtn) skipBtn.classList.add('twod-hidden');
+        return;
+    }
+
+    if (badgeEl) {
+        badgeEl.className = 'studio-mini-badge info';
+        badgeEl.textContent = queuedN > 0 ? (_queueWorker.paused ? '⏸️ Pausada' : `🚀 ${queuedN} Pronta(s)`) : '📋 Modo Fila';
+    }
+    if (msgEl) {
+        msgEl.textContent = queuedN > 0
+            ? `${queuedN} tarefa(s) aprovada(s) pronta(s) para rodar em sequência${reviewN > 0 ? ` • ${reviewN} aguardando revisão` : ''}.`
+            : `Cole suas campanhas ou clique em "Revisar & Enfileirar" para ir dando OK item por item.`;
+    }
+    if (startBtn) {
+        startBtn.classList.toggle('twod-hidden', queuedN === 0);
+        startBtn.textContent = _queueWorker.paused ? `▶️ Retomar Fila (${queuedN})` : `▶️ Iniciar Fila (${queuedN})`;
+    }
+    if (pauseBtn) pauseBtn.classList.add('twod-hidden');
+    if (skipBtn) skipBtn.classList.add('twod-hidden');
+}
+
+function pauseQueueWorker() {
+    _queueWorker.paused = true;
+    _queueWorker.running = false;
+    _queueWorker.resting = false;
+    _queueWorker.skipRestRequested = false;
+    if (typeof metaState === 'object' && metaState.isDuplicating) {
+        metaState.stopDuplicationRequested = true;
+    }
+    if (_queueWorker.restTimerId) {
+        clearInterval(_queueWorker.restTimerId);
+        _queueWorker.restTimerId = null;
+    }
+    renderDupQueueWorkerBar();
+}
+
+function skipQueueRestCooldown() {
+    if (!_queueWorker.restBypassAllowed) return;
+    _queueWorker.skipRestRequested = true;
+}
+
+async function waitQueueRestSeconds(seconds, reasonText, bypassAllowed = true) {
+    const secs = Math.max(1, Math.round(Number(seconds || 1)));
+    _queueWorker.resting = true;
+    _queueWorker.restRemainingMs = secs * 1000;
+    _queueWorker.restEndsAtMs = Date.now() + _queueWorker.restRemainingMs;
+    _queueWorker.restReason = reasonText;
+    _queueWorker.restBypassAllowed = bypassAllowed;
+    _queueWorker.skipRestRequested = false;
+    renderDupQueueWorkerBar();
+
+    while (_queueWorker.restRemainingMs > 0) {
+        if (_queueWorker.paused) break;
+        if (bypassAllowed && _queueWorker.skipRestRequested) break;
+        const stepWait = Math.max(10, Number(_queueWorkerConfig.tickMs) || 1000);
+        await new Promise(r => setTimeout(r, stepWait));
+        _queueWorker.restRemainingMs = Math.max(0, _queueWorker.restRemainingMs - 1000);
+        _queueWorker.restEndsAtMs = Date.now() + _queueWorker.restRemainingMs;
+        renderDupQueueWorkerBar();
+    }
+
+    _queueWorker.resting = false;
+    _queueWorker.restRemainingMs = 0;
+    _queueWorker.restEndsAtMs = 0;
+    _queueWorker.restReason = '';
+    _queueWorker.skipRestRequested = false;
+    renderDupQueueWorkerBar();
+}
+
+async function ensureSafeQuotaBeforeQueueTask(isFirstInLoop) {
+    const fetchQuota = async (probe) => {
+        if (typeof refreshMetaQuotaBadge === 'function') {
+            const snap = await refreshMetaQuotaBadge(probe, { force: true });
+            if (snap) return snap;
+        }
+        return (typeof getMetaQuotaLiveSnapshot === 'function' ? getMetaQuotaLiveSnapshot() : null);
+    };
+
+    let snap = await fetchQuota(false);
+    while (!_queueWorker.paused && snap) {
+        const guard = snap.guard || {};
+        const maxPct = Number(snap.max_pct ?? snap.usage?.max_pct ?? 0);
+        const circuitOpen = Boolean(guard.circuit_open) && Number(guard.circuit_seconds_left || 0) > 0;
+
+        if (circuitOpen || maxPct >= 85) {
+            const waitSecs = circuitOpen
+                ? Math.max(Number(guard.circuit_seconds_left || 60) + 5, 65)
+                : Number(_queueWorkerConfig.highQuotaRestSecs || 90);
+            const reason = circuitOpen
+                ? `Trava anti-rajada ativa (${maxPct}% de uso). Descansando API antes da próxima tarefa...`
+                : `Cota Meta em ${maxPct}% (>= 85%). Descansando API para evitar bloqueio...`;
+            if (typeof logMetaTerminal === 'function') logMetaTerminal(`😴 [Modo Fila] ${reason} (${waitSecs}s)`, 'warn');
+            await waitQueueRestSeconds(waitSecs, reason, !circuitOpen);
+            if (_queueWorker.paused) return false;
+            snap = await fetchQuota(true);
+            continue;
+        }
+
+        if (maxPct >= 65) {
+            const prevSecs = Number(_queueWorkerConfig.preventiveRestSecs || 20);
+            await waitQueueRestSeconds(prevSecs, `Cota Meta em ${maxPct}% — pausa preventiva de ${prevSecs}s entre tarefas...`, true);
+            break;
+        }
+
+        if (!isFirstInLoop) {
+            const interSecs = Number(_queueWorkerConfig.interTaskRestSecs || 4);
+            await waitQueueRestSeconds(interSecs, `Descanso rápido entre tarefas (cota ${maxPct}%)...`, true);
+        }
+        break;
+    }
+    return !_queueWorker.paused;
+}
+
+async function executeQueueReactivateTask(task) {
+    const cfg = task.approvedConfig || {};
+    const adsets = await fetchCampaignAdSetsIsolated(cfg.campaignId, true);
+    const paused = adsets.filter(a => a.status === 'PAUSED');
+    if (paused.length === 0) {
+        return { ok: true, completedNote: 'Todos os conjuntos já estavam ativos (0 PAUSED).' };
+    }
+    const targetN = cfg.reactivateCount === 'all' ? paused.length : Math.min(paused.length, Number(cfg.reactivateCount) || 10);
+    const targets = paused.slice(0, targetN);
+    let ok = 0;
+    let firstErr = null;
+    for (const adset of targets) {
+        if (_queueWorker.paused) {
+            return { ok: false, stoppedByUser: true };
+        }
+        const res = await metaGraphPost(`/${META_GRAPH_VERSION}/${adset.id}`, { status: 'ACTIVE' });
+        if (res && !res.error) {
+            ok++;
+            adset.status = 'ACTIVE';
+            await new Promise(r => setTimeout(r, 450));
+        } else {
+            firstErr = res?.error || res || { message: 'Falha ao ativar conjunto PAUSED.' };
+            break;
+        }
+    }
+    if (firstErr) {
+        const isRl = typeof isMetaRateLimitError === 'function' ? isMetaRateLimitError(firstErr) : false;
+        const isCb = Boolean(firstErr?.is_circuit_breaker);
+        return {
+            ok: false,
+            abortedReason: typeof formatMetaApiError === 'function' ? formatMetaApiError(firstErr) : (firstErr.message || String(firstErr)),
+            isRateLimit: isRl || isCb,
+            isCircuitBreaker: isCb,
+            retryAfterSeconds: Number(firstErr?.retry_after_seconds || 0),
+            accountId: cfg.accountId,
+            campaignId: cfg.campaignId,
+            adsetId: targets[ok]?.id || ''
+        };
+    }
+    return { ok: true, completedNote: `${ok} conjunto(s) reativado(s) em ACTIVE.` };
+}
+
+async function executeQueueDuplicateTask(task) {
+    const cfg = task.approvedConfig || {};
+    const freshAdSets = await fetchCampaignAdSetsIsolated(cfg.campaignId, true);
+    const campObj = { id: cfg.campaignId, name: cfg.campaignName };
+    const adsetObj = freshAdSets.find(a => a.id === cfg.adsetId) || { id: cfg.adsetId, name: cfg.adsetName };
+    const remaining = (cfg.countriesToDuplicate || []).filter(c => !findExistingAdSetForCountry(c, freshAdSets));
+
+    if (remaining.length === 0) {
+        return { ok: true, successCount: 0, failCount: 0, remainingCountries: [], completedNote: 'Todos os países já existem na campanha.' };
+    }
+
+    task.approvedConfig.countriesToDuplicate = remaining;
+    saveDupQueueState();
+
+    const packInfo = await resolveAutoOneDrivePackForTask(task, campObj);
+    let linkedPackObj = packInfo.pack || null;
+    if (cfg.linkedPackName && packInfo.candidates?.length) {
+        const exact = packInfo.candidates.find(p => p.name === cfg.linkedPackName || p.pack_id === cfg.linkedPackId);
+        if (exact) linkedPackObj = exact;
+    }
+
+    let effectiveLaunch = cfg.launchChoice || { mode: 'instant' };
+    let effectiveInitialStatus = cfg.initialStatus || 'ACTIVE';
+    if (effectiveLaunch.mode === 'scheduled' && effectiveLaunch.scheduleLocalDt) {
+        const dtMs = new Date(effectiveLaunch.scheduleLocalDt).getTime();
+        if (!isNaN(dtMs) && dtMs <= Date.now() + 5 * 60 * 1000) {
+            if (typeof logMetaTerminal === 'function') {
+                logMetaTerminal(`⏰ [Modo Fila] Horário programado (${effectiveLaunch.schedulePtBr}) já atingido — publicando diretamente em ACTIVE.`, 'info');
+            }
+            effectiveLaunch = { mode: 'instant', scheduleLocalDt: '', metaStartTimeIso: '', schedulePtBr: '', autoActive: false };
+            effectiveInitialStatus = 'ACTIVE';
+        }
+    }
+
+    const res = await startBatchDuplication({
+        taskId: task.id,
+        accountId: cfg.accountId,
+        campaignId: cfg.campaignId,
+        adsetId: cfg.adsetId,
+        campObj,
+        adsetObj,
+        adsets: freshAdSets,
+        countriesToDuplicate: remaining,
+        launchChoice: effectiveLaunch,
+        initialStatus: effectiveInitialStatus,
+        nameFormat: cfg.nameFormat || 'country_only',
+        selectedPageOverride: cfg.selectedPageOverride || 'auto',
+        linkedPackObj,
+        suppressAlert: true,
+        onCountrySuccess: (country) => {
+            if (!task.approvedConfig?.countriesToDuplicate) return;
+            task.approvedConfig.countriesToDuplicate = task.approvedConfig.countriesToDuplicate.filter(
+                x => !(x._blockId === country._blockId && x.adSetName === country.adSetName)
+            );
+            saveDupQueueState();
+        }
+    });
+    return res || { ok: false, abortedReason: 'Falha desconhecida ao executar duplicação.', remainingCountries: remaining };
+}
+
+function recordQueueTaskError(task, errPayload) {
+    const cfg = task.approvedConfig || {};
+    const accountId = errPayload.accountId || cfg.accountId || '';
+    const campaignId = errPayload.campaignId || cfg.campaignId || '';
+    const adsetId = errPayload.adsetId || cfg.adsetId || '';
+    const adId = errPayload.adId || '';
+    const targetAdsetId = errPayload.targetAdsetId || '';
+    const pageId = errPayload.pageId || '';
+    const urls = typeof buildMetaAdsManagerUrls === 'function'
+        ? buildMetaAdsManagerUrls({ accountId, campaignId, adsetId, adId, targetAdsetId, pageId })
+        : {};
+
+    task.done = false;
+    task.queueStatus = 'error';
+    task.waitingNote = '';
+    if (Array.isArray(errPayload.remainingCountries) && task.approvedConfig) {
+        task.approvedConfig.countriesToDuplicate = errPayload.remainingCountries;
+    }
+    task.errorInfo = {
+        message: errPayload.abortedReason || 'Erro na execução da campanha.',
+        time: new Date().toLocaleTimeString('pt-BR', { hour12: false }),
+        accountId,
+        campaignId,
+        adsetId,
+        adId,
+        targetAdsetId,
+        pageId,
+        isPagePerm: Boolean(errPayload.isPagePerm),
+        remainingCount: Array.isArray(errPayload.remainingCountries) ? errPayload.remainingCountries.length : 0,
+        urls
+    };
+    saveDupQueueState();
+}
+
+function pickNextQueuedTask() {
+    const tasks = dupQueueState.tasks || [];
+    return tasks.find(t => getTaskQueueStatus(t) === 'waiting_quota')
+        || tasks.find(t => getTaskQueueStatus(t) === 'queued')
+        || null;
+}
+
+function startQueueWorker(userClicked = false) {
+    if (_queueWorker.loopActive) {
+        if (userClicked) {
+            _queueWorker.paused = false;
+            _queueWorker.skipRestRequested = true;
+            renderDupQueueWorkerBar();
+        }
+        return;
+    }
+    if (!userClicked && _queueWorker.paused) return;
+    _queueWorker.paused = false;
+    runQueueWorkerLoop();
+}
+
+async function runQueueWorkerLoop() {
+    if (_queueWorker.loopActive) return;
+    _queueWorker.loopActive = true;
+    _queueWorker.running = true;
+    _queueWorker.completedInRun = 0;
+
+    try {
+        while (!_queueWorker.paused) {
+            const task = pickNextQueuedTask();
+            if (!task) break;
+
+            // Aguarda se usuário estiver rodando uma duplicação manual no momento
+            while (metaState.isDuplicating && !_queueWorker.paused) {
+                await new Promise(r => setTimeout(r, 1500));
+            }
+            if (_queueWorker.paused) break;
+
+            const safe = await ensureSafeQuotaBeforeQueueTask(_queueWorker.completedInRun === 0);
+            if (!safe) break;
+
+            _queueWorker.currentTaskId = task.id;
+            task.queueStatus = 'running';
+            task.waitingNote = '';
+            saveDupQueueState();
+            renderDupQueueList();
+
+            let res;
+            try {
+                if (task.approvedConfig?.taskKind === 'reactivate') {
+                    res = await executeQueueReactivateTask(task);
+                } else {
+                    res = await executeQueueDuplicateTask(task);
+                }
+            } catch (e) {
+                const msg = e.message || String(e);
+                const isRl = typeof isMetaRateLimitError === 'function' ? isMetaRateLimitError(msg) : false;
+                res = { ok: false, abortedReason: msg, isRateLimit: isRl };
+            }
+
+            if (res?.stoppedByUser || _queueWorker.paused) {
+                task.queueStatus = 'queued';
+                if (Array.isArray(res?.remainingCountries) && task.approvedConfig) {
+                    task.approvedConfig.countriesToDuplicate = res.remainingCountries;
+                }
+                _queueWorker.paused = true;
+                saveDupQueueState();
+                renderDupQueueList();
+                break;
+            }
+
+            if (res?.ok) {
+                task.done = true;
+                task.queueStatus = 'done';
+                task.errorInfo = null;
+                task.completedNote = res.completedNote || `${res.successCount || 0} conjunto(s) criado(s).`;
+                _queueWorker.completedInRun++;
+                saveDupQueueState();
+                populateDupQueueSiteFilter();
+                renderDupQueueList();
+                continue;
+            }
+
+            if (res?.isRateLimit || res?.isCircuitBreaker) {
+                task.queueStatus = 'waiting_quota';
+                task.waitingNote = res.abortedReason || 'Aguardando alívio da cota Meta API.';
+                if (Array.isArray(res.remainingCountries) && task.approvedConfig) {
+                    task.approvedConfig.countriesToDuplicate = res.remainingCountries;
+                }
+                saveDupQueueState();
+                renderDupQueueList();
+                const waitS = Math.max(Number(res.retryAfterSeconds || 0) + 10, Number(_queueWorkerConfig.rateLimitMinRestSecs || 120));
+                await waitQueueRestSeconds(waitS, `Rate limit / Cota atingida em Post ${task.postId}. Descansando ${waitS}s para retomar automaticamente...`, !res.isCircuitBreaker);
+                continue;
+            }
+
+            recordQueueTaskError(task, res || {});
+            renderDupQueueList();
+        }
+    } finally {
+        _queueWorker.running = false;
+        _queueWorker.resting = false;
+        _queueWorker.currentTaskId = '';
+        _queueWorker.loopActive = false;
+        renderDupQueueList();
+    }
+}
+
+function renderDupQueueErrorsSection() {
+    const sec = document.getElementById('dup-queue-errors-section');
+    if (!sec) return;
+    const errorTasks = (dupQueueState.tasks || []).filter(t => getTaskQueueStatus(t) === 'error');
+    if (errorTasks.length === 0) {
+        sec.classList.add('twod-hidden');
+        sec.innerHTML = '';
+        return;
+    }
+
+    sec.classList.remove('twod-hidden');
+    const cardsHtml = errorTasks.map(task => {
+        const err = task.errorInfo || {};
+        const urls = err.urls || {};
+        const linksHtml = [
+            urls.campaignUrl ? `<a class="btn btn-outline btn-sm" href="${_dqEsc(urls.campaignUrl)}" target="_blank" rel="noopener">📢 Campanha</a>` : '',
+            urls.adsetUrl ? `<a class="btn btn-outline btn-sm" href="${_dqEsc(urls.adsetUrl)}" target="_blank" rel="noopener">📦 Conjunto</a>` : '',
+            urls.adUrl ? `<a class="btn btn-outline btn-sm" href="${_dqEsc(urls.adUrl)}" target="_blank" rel="noopener">🎨 Anúncio</a>` : '',
+            (err.isPagePerm && urls.pageSettingsUrl) ? `<a class="btn btn-outline btn-sm" href="${_dqEsc(urls.pageSettingsUrl)}" target="_blank" rel="noopener">📄 Página BM</a>` : ''
+        ].filter(Boolean).join('');
+
+        const remText = err.remainingCount > 0 ? ` • Restam ${err.remainingCount} país(es)` : '';
+        return `
+            <div class="dup-queue-error-card" id="dup-queue-err-card-${_dqEsc(task.id)}">
+                <div class="dup-queue-error-body">
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                        <span class="dup-queue-site-pill">${_dqEsc(task.site)}</span>
+                        <strong style="color:#f8fafc;">Post ${_dqEsc(task.postId)}</strong>
+                        <span class="dup-queue-acc-num">${_dqEsc(task.approvedConfig?.accountName || `Conta ${task.accountNumPad}`)}</span>
+                        <span class="text-muted" style="font-size:11px;">${_dqEsc(err.time || '')}${remText}</span>
+                    </div>
+                    <div class="dup-queue-error-msg">❌ ${_dqEsc(err.message || 'Falha não especificada.')}</div>
+                    ${linksHtml ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">${linksHtml}</div>` : ''}
+                </div>
+                <div class="dup-queue-error-actions">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="recheckQueueErrorTask('${_dqEsc(task.id)}')">🔄 Verificar Novamente</button>
+                    <button type="button" class="btn btn-outline btn-sm" onclick="ignoreQueueErrorTask('${_dqEsc(task.id)}')">🚫 Ignorar</button>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    sec.innerHTML = `
+        <div class="dup-queue-errors-header">
+            <div>
+                <h3>⚠️ Erros para Conferir (${errorTasks.length})</h3>
+                <div class="text-muted" style="font-size:11.5px; margin-top:2px;">Campanhas anotadas para sua revisão — a fila seguiu para as próximas sem perder o ritmo.</div>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="recheckAllQueueErrors()">🔄 Verificar Todos</button>
+        </div>
+        <div class="dup-queue-errors-list">${cardsHtml}</div>
+    `;
+}
+
+function recheckQueueErrorTask(taskId) {
+    const task = (dupQueueState.tasks || []).find(t => t.id === taskId);
+    if (!task) return Promise.resolve();
+    task.done = false;
+    task.queueStatus = 'pending_review';
+    saveDupQueueState();
+    renderDupQueueList();
+    return openQueueReviewWizard(task.id);
+}
+
+function recheckAllQueueErrors() {
+    const errorTasks = (dupQueueState.tasks || []).filter(t => getTaskQueueStatus(t) === 'error');
+    if (errorTasks.length === 0) return Promise.resolve();
+    errorTasks.forEach(t => {
+        t.done = false;
+        t.queueStatus = 'pending_review';
+    });
+    saveDupQueueState();
+    renderDupQueueList();
+    return openQueueReviewWizard(errorTasks[0].id);
+}
+
+function ignoreQueueErrorTask(taskId) {
+    const task = (dupQueueState.tasks || []).find(t => t.id === taskId);
+    if (!task) return;
+    task.done = false;
+    task.queueStatus = 'ignored';
+    saveDupQueueState();
+    renderDupQueueList();
+}
+
 function initDupQueueModule() {
     loadDupQueueState();
     populateDupQueueSiteFilter();
@@ -1313,6 +2854,7 @@ window.handleDupQueueDocxUpload = handleDupQueueDocxUpload;
 window.loadDupQueueFromPasteBox = loadDupQueueFromPasteBox;
 window.toggleDupQueueHideDone = toggleDupQueueHideDone;
 window.onDupQueueSiteFilterChanged = onDupQueueSiteFilterChanged;
+window.onDupQueueStatusFilterChanged = onDupQueueStatusFilterChanged;
 window.onDupQueueSearchInput = onDupQueueSearchInput;
 window.toggleDupQueueTaskDone = toggleDupQueueTaskDone;
 window.clearDupQueue = clearDupQueue;
@@ -1327,6 +2869,33 @@ window.findMetaAccountForQueueTask = findMetaAccountForQueueTask;
 window.rankAndSelectNCountries = rankAndSelectNCountries;
 window.importDupQueueFromExternal = importDupQueueFromExternal;
 window.serializeDupQueueTasksToCleanText = serializeDupQueueTasksToCleanText;
+window.openQueueReviewWizard = openQueueReviewWizard;
+window.closeQueueReviewWizard = closeQueueReviewWizard;
+window.onWizardAccountChanged = onWizardAccountChanged;
+window.onWizardCampaignChanged = onWizardCampaignChanged;
+window.onWizardAdSetChanged = onWizardAdSetChanged;
+window.onWizardBlockChanged = onWizardBlockChanged;
+window.toggleWizardCountryAt = toggleWizardCountryAt;
+window.onWizardReactivateCountInput = onWizardReactivateCountInput;
+window.onWizardScheduleModeChanged = onWizardScheduleModeChanged;
+window.applyWizardTimePreset = applyWizardTimePreset;
+window.searchWizardOneDrivePacks = searchWizardOneDrivePacks;
+window.listWizardAllOneDriveFolders = listWizardAllOneDriveFolders;
+window.pickWizardOneDriveFolder = pickWizardOneDriveFolder;
+window.selectWizardCandidatePack = selectWizardCandidatePack;
+window.approveQueueReviewItem = approveQueueReviewItem;
+window.skipQueueReviewItem = skipQueueReviewItem;
+window.ignoreQueueTaskFromWizard = ignoreQueueTaskFromWizard;
+window.removeTaskFromExecutionQueue = removeTaskFromExecutionQueue;
+window.startQueueWorker = startQueueWorker;
+window.pauseQueueWorker = pauseQueueWorker;
+window.skipQueueRestCooldown = skipQueueRestCooldown;
+window.recheckQueueErrorTask = recheckQueueErrorTask;
+window.recheckAllQueueErrors = recheckAllQueueErrors;
+window.ignoreQueueErrorTask = ignoreQueueErrorTask;
+window.getTaskQueueStatus = getTaskQueueStatus;
+window._queueWorkerState = _queueWorker;
+window._queueWorkerConfig = _queueWorkerConfig;
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initDupQueueModule);
