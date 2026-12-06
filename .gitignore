@@ -12,6 +12,7 @@ backend/.graph_cache.json
 backend/.campaign_creatives.json
 backend/.users.json
 backend/.meta_health_audit.json
+backend/.sentinel_state.json
 
 # Binários pesados gerados localmente
 *.exe

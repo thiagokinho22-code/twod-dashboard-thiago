@@ -24,9 +24,11 @@ from urllib.parse import urlparse, unquote, parse_qs
 try:
     import studio_engine
     import cloudflare_image
+    import sentinel_engine
 except ImportError:
     from backend import studio_engine
     from backend import cloudflare_image
+    from backend import sentinel_engine
 
 # Diretório base do dashboard (onde ficam index.html, styles.css, app.js)
 DASHBOARD_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -36,6 +38,7 @@ GRAPH_CACHE_PATH = os.path.join(BACKEND_DIR, ".graph_cache.json")
 CAMPAIGN_CREATIVES_PATH = os.path.join(BACKEND_DIR, ".campaign_creatives.json")
 USERS_PATH = os.path.join(BACKEND_DIR, ".users.json")
 META_HEALTH_AUDIT_PATH = os.path.join(BACKEND_DIR, ".meta_health_audit.json")
+SENTINEL_STATE_PATH = os.path.join(BACKEND_DIR, ".sentinel_state.json")
 
 # Auto-detecta a pasta local do OneDrive de Trabalho (quando rodando no PC do Thiago)
 DEFAULT_WORK_DIR = os.path.join(os.path.expanduser("~"), "OneDrive", "Documentos", "Trabalho")
@@ -138,6 +141,10 @@ def load_env_vars():
         "ONEDRIVE_TENANT",
         "HUB_SESSION_SECRET",
         "HUB_INITIAL_PASSWORD",
+        "SENTINEL_CRON_KEY",
+        "SENTINEL_TELEGRAM_BOT_TOKEN",
+        "SENTINEL_TELEGRAM_CHAT_ID",
+        "SENTINEL_WEBHOOK_URL",
     ]
     for k in keys:
         if k in os.environ and os.environ[k] != "":
@@ -1326,6 +1333,14 @@ def get_meta_quota_snapshot(probe_if_stale=False, manual_token=""):
     }
 
 
+def _get_sentinel_guard_snapshot():
+    with META_GUARD_LOCK:
+        return {
+            "circuit_open_until": float(META_GUARD_STATE.get("circuit_open_until") or 0.0),
+            "last_usage": dict(META_GUARD_STATE.get("last_usage") or {}),
+        }
+
+
 # ============================================================
 # MICROSOFT GRAPH API (ONEDRIVE NUVEM 24/7)
 # ============================================================
@@ -2411,7 +2426,7 @@ class APIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Meta-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Meta-Token, X-Sentinel-Key")
         self.end_headers()
         self.wfile.write(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
 
@@ -2572,6 +2587,40 @@ class APIHandler(BaseHTTPRequestHandler):
         _record_meta_telemetry(resp.status, f"/{graph_version}/{account_id}/advideos", resp_headers, parsed_vid)
         return resp.status, scrubbed
 
+    def _handle_sentinel_cron_request(self, qs):
+        try:
+            env_vars = load_env_vars()
+            st = sentinel_engine.load_sentinel_state(
+                SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+            )
+            expected_key = str((st.get("config") or {}).get("cron_key") or "").strip()
+            supplied_key = (qs.get("key", [""])[0] or self.headers.get("X-Sentinel-Key", "") or "").strip()
+            is_cron_auth = bool(expected_key and supplied_key and hmac.compare_digest(supplied_key, expected_key))
+            if not is_cron_auth:
+                user = self._authenticate_request(qs=qs, require_admin=True)
+                if not user:
+                    return
+                is_admin_caller = True
+            else:
+                is_admin_caller = False
+
+            force_flag = qs.get("force", ["0"])[0].lower() in ("1", "true", "yes")
+            res = sentinel_engine.run_sentinel_scan(
+                local_path=SENTINEL_STATE_PATH,
+                env_vars=env_vars,
+                graph_fn=_execute_meta_graph_request,
+                get_guard_state_fn=_get_sentinel_guard_snapshot,
+                get_graph_token_fn=get_graph_access_token,
+                manual_token="",
+                mode="cron",
+                deep=True,
+                force=force_flag,
+                is_admin=is_admin_caller,
+            )
+            self._send_json(res, 200 if res.get("success") else (429 if res.get("quota_paused") else 400))
+        except Exception as e:
+            self._send_json({"success": False, "error": str(e)}, 500)
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -2579,7 +2628,7 @@ class APIHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Meta-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Meta-Token, X-Sentinel-Key")
         self.end_headers()
 
     def do_GET(self):
@@ -2946,6 +2995,26 @@ class APIHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": str(e)}, 500)
 
         # --------------------------------------------------------
+        # 5A. SENTINELA 24H — ANÁLISE DE REJEIÇÕES & ESCALADAS
+        # --------------------------------------------------------
+        elif path == "/api/sentinel/state":
+            user = self._authenticate_request()
+            if not user:
+                return
+            try:
+                env_vars = load_env_vars()
+                st = sentinel_engine.load_sentinel_state(
+                    SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                is_admin = (user.get("role") == "Administrador")
+                self._send_json(sentinel_engine.build_public_state_response(st, is_admin=is_admin))
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
+
+        elif path == "/api/sentinel/cron":
+            self._handle_sentinel_cron_request(qs)
+
+        # --------------------------------------------------------
         # 5B. TWOD CRIATIVOS STUDIO V2 (ONEDRIVE + FFMPEG NUVEM)
         # --------------------------------------------------------
         elif path == "/api/studio/campaigns":
@@ -3016,7 +3085,7 @@ class APIHandler(BaseHTTPRequestHandler):
         elif path == "/" or path == "/index.html":
             self._serve_file(os.path.join(DASHBOARD_DIR, "index.html"))
 
-        elif path in ["/styles.css", "/app.js", "/studio.js", "/creative_gen.js", "/campaign_builder.js", "/duplicator_queue.js", "/privacy.html", "/README.md"]:
+        elif path in ["/styles.css", "/app.js", "/studio.js", "/creative_gen.js", "/campaign_builder.js", "/duplicator_queue.js", "/sentinel.js", "/privacy.html", "/README.md"]:
             self._serve_file(os.path.join(DASHBOARD_DIR, path.lstrip("/")))
 
         else:
@@ -3823,6 +3892,183 @@ class APIHandler(BaseHTTPRequestHandler):
                 self._send_json(parsed)
             except ValueError as ve:
                 self._send_json({"success": False, "error": str(ve)}, 400)
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
+
+        elif path == "/api/sentinel/cron":
+            self._handle_sentinel_cron_request(qs)
+
+        elif path == "/api/sentinel/scan":
+            user = self._authenticate_request()
+            if not user:
+                return
+            try:
+                payload = self._read_json_body()
+                manual_tok = (self.headers.get("X-Meta-Token", "") or "").strip()
+                env_vars = load_env_vars()
+                acc_ids = payload.get("account_ids") if isinstance(payload.get("account_ids"), list) else None
+                deep_flag = bool(payload.get("deep", True))
+                res = sentinel_engine.run_sentinel_scan(
+                    local_path=SENTINEL_STATE_PATH,
+                    env_vars=env_vars,
+                    graph_fn=_execute_meta_graph_request,
+                    get_guard_state_fn=_get_sentinel_guard_snapshot,
+                    get_graph_token_fn=get_graph_access_token,
+                    manual_token=manual_tok,
+                    account_ids=acc_ids,
+                    mode="manual",
+                    deep=deep_flag,
+                    force=True,
+                    is_admin=(user.get("role") == "Administrador"),
+                )
+                self._send_json(res, 200 if res.get("success") else (429 if res.get("quota_paused") else 400))
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
+
+        elif path == "/api/sentinel/analyze":
+            user = self._authenticate_request()
+            if not user:
+                return
+            try:
+                payload = self._read_json_body()
+                env_vars = load_env_vars()
+                gemini_key = str(payload.get("gemini_api_key") or "").strip() or str(env_vars.get("GEMINI_API_KEY") or "").strip()
+                st = sentinel_engine.load_sentinel_state(
+                    SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                is_admin = (user.get("role") == "Administrador")
+                if payload.get("mode") == "global" or not payload.get("ad_id"):
+                    g_ai = sentinel_engine.analyze_global_patterns_with_gemini(st, api_key=gemini_key)
+                    st["last_global_ai"] = g_ai
+                    sentinel_engine.save_sentinel_state(
+                        st, SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                    )
+                    self._send_json({
+                        "success": True,
+                        "global_ai": g_ai,
+                        "state": sentinel_engine.build_public_state_response(st, is_admin=is_admin),
+                    })
+                    return
+
+                ad_id = str(payload.get("ad_id") or "").strip()
+                inc = (st.get("incidents") or {}).get(ad_id)
+                if not inc:
+                    self._send_json({"success": False, "error": "Incidente não encontrado no histórico atual."}, 404)
+                    return
+                ai_res = sentinel_engine.analyze_incident_with_gemini(inc, st.get("incidents") or {}, api_key=gemini_key)
+                inc["ai_analysis"] = ai_res
+                st["incidents"][ad_id] = inc
+                sentinel_engine.save_sentinel_state(
+                    st, SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                self._send_json({
+                    "success": True,
+                    "ad_id": ad_id,
+                    "ai_analysis": ai_res,
+                    "state": sentinel_engine.build_public_state_response(st, is_admin=is_admin),
+                })
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
+
+        elif path == "/api/sentinel/config":
+            admin = self._authenticate_request(require_admin=True)
+            if not admin:
+                return
+            try:
+                payload = self._read_json_body()
+                env_vars = load_env_vars()
+                st = sentinel_engine.load_sentinel_state(
+                    SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                cfg = st.get("config") or {}
+                if "scale_budget_usd" in payload:
+                    cfg["scale_budget_usd"] = max(0.5, min(10000.0, float(payload["scale_budget_usd"])))
+                if "scale_daily_spend_usd" in payload:
+                    cfg["scale_daily_spend_usd"] = max(0.5, min(10000.0, float(payload["scale_daily_spend_usd"])))
+                if "brl_per_usd" in payload:
+                    cfg["brl_per_usd"] = max(1.0, min(20.0, float(payload["brl_per_usd"])))
+                if "lookback_days" in payload:
+                    cfg["lookback_days"] = max(0, min(90, int(payload["lookback_days"])))
+                if "cron_interval_minutes" in payload:
+                    cfg["cron_interval_minutes"] = max(3, min(1440, int(payload["cron_interval_minutes"])))
+                if "max_accounts" in payload:
+                    cfg["max_accounts"] = max(1, min(60, int(payload["max_accounts"])))
+                if "monitored_account_ids" in payload and isinstance(payload["monitored_account_ids"], list):
+                    cfg["monitored_account_ids"] = [str(x).strip() for x in payload["monitored_account_ids"] if str(x).strip()]
+                if "auto_analyze_scaled" in payload:
+                    cfg["auto_analyze_scaled"] = bool(payload["auto_analyze_scaled"])
+                if "auto_alert_enabled" in payload:
+                    cfg["auto_alert_enabled"] = bool(payload["auto_alert_enabled"])
+                if "alert_only_scaled_on_cron" in payload:
+                    cfg["alert_only_scaled_on_cron"] = bool(payload["alert_only_scaled_on_cron"])
+
+                env_updates = {}
+                for json_k, env_k in [
+                    ("telegram_bot_token", "SENTINEL_TELEGRAM_BOT_TOKEN"),
+                    ("telegram_chat_id", "SENTINEL_TELEGRAM_CHAT_ID"),
+                    ("webhook_url", "SENTINEL_WEBHOOK_URL"),
+                    ("cron_key", "SENTINEL_CRON_KEY"),
+                ]:
+                    if payload.get(f"clear_{json_k}"):
+                        cfg[json_k] = ""
+                        env_updates[env_k] = ""
+                    elif json_k in payload and str(payload[json_k] or "").strip():
+                        val = str(payload[json_k]).strip()
+                        cfg[json_k] = val
+                        env_updates[env_k] = val
+
+                if env_updates:
+                    save_env_vars(env_updates)
+                    env_vars = load_env_vars()
+
+                st["config"] = cfg
+                sentinel_engine.save_sentinel_state(
+                    st, SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                self._send_json({
+                    "success": True,
+                    "state": sentinel_engine.build_public_state_response(st, is_admin=True),
+                })
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
+
+        elif path == "/api/sentinel/test-alert":
+            admin = self._authenticate_request(require_admin=True)
+            if not admin:
+                return
+            try:
+                env_vars = load_env_vars()
+                st = sentinel_engine.load_sentinel_state(
+                    SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                res = sentinel_engine.dispatch_sentinel_alerts(st.get("config") or {}, [], test_mode=True)
+                self._send_json({"success": bool(res.get("sent")), **res}, 200 if res.get("sent") else 400)
+            except Exception as e:
+                self._send_json({"success": False, "error": str(e)}, 500)
+
+        elif path == "/api/sentinel/clear-resolved":
+            admin = self._authenticate_request(require_admin=True)
+            if not admin:
+                return
+            try:
+                payload = self._read_json_body()
+                env_vars = load_env_vars()
+                st = sentinel_engine.load_sentinel_state(
+                    SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                if payload.get("all"):
+                    st["incidents"] = {}
+                    st["events"] = []
+                    st["last_global_ai"] = None
+                else:
+                    st["incidents"] = {k: v for k, v in (st.get("incidents") or {}).items() if not v.get("resolved")}
+                sentinel_engine.save_sentinel_state(
+                    st, SENTINEL_STATE_PATH, env_vars=env_vars, get_graph_token_fn=get_graph_access_token
+                )
+                self._send_json({
+                    "success": True,
+                    "state": sentinel_engine.build_public_state_response(st, is_admin=True),
+                })
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)}, 500)
 

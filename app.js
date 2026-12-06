@@ -686,6 +686,7 @@ const tabTitles = {
     'criativos': { title: 'Gerador de Criativos', subtitle: 'TWOD Studio V2 — Renderização via FFmpeg e OneDrive' },
     'gerador-campanhas': { title: 'Gerador de Campanhas', subtitle: 'Criação direta no Meta Ads sem o painel pesado' },
     'duplicador': { title: 'Duplicador Meta Ads', subtitle: 'Duplicação em massa por Blocos de Países' },
+    'sentinel': { title: 'Sentinela 24h & Quedas', subtitle: 'Monitor de rejeições, campanhas escaladas e análise via Gemini IA' },
     'fun-digital': { title: 'Fila FUN Digital', subtitle: 'Controle de sites e alimentação da extensão' },
     'wordpress': { title: 'WordPress Automator', subtitle: 'Ajuste de tags e comentários em massa via WP REST API' },
     'usuarios': { title: 'Gestão de Usuários', subtitle: 'Controle de acessos e permissões da equipe' },
@@ -1033,6 +1034,10 @@ function switchTab(tabId) {
 
     if (tabId === 'duplicador') {
         onDuplicatorTabOpened();
+    } else if (tabId === 'sentinel') {
+        if (typeof window.onSentinelTabOpened === 'function') {
+            window.onSentinelTabOpened();
+        }
     } else if (tabId === 'criativos') {
         if (typeof window.onStudioTabOpened === 'function') {
             window.onStudioTabOpened();

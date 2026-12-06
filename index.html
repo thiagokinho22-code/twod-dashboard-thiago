@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TwoD Hub — Central de Automações</title>
-    <link rel="stylesheet" href="styles.css?v=4.1">
+    <link rel="stylesheet" href="styles.css?v=4.2">
 </head>
 <body>
 
@@ -117,6 +117,12 @@
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                     <span>Duplicador Meta Ads</span>
                     <span class="tag-status" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">Online</span>
+                </button>
+
+                <button class="nav-item" data-tab="sentinel" onclick="switchTab('sentinel')">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="M12 8v4"></path><path d="M12 16h.01"></path></svg>
+                    <span>Sentinela & Quedas</span>
+                    <span class="tag-status" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35);">24h IA</span>
                 </button>
 
                 <button class="nav-item" data-tab="fun-digital" onclick="switchTab('fun-digital')">
@@ -1728,6 +1734,144 @@
                 </section>
 
                 <!-- ============================================== -->
+                <!-- ABA 4B: SENTINELA 24H — QUEDAS & ESCALADAS     -->
+                <!-- ============================================== -->
+                <section id="tab-sentinel" class="tab-pane">
+                    <div class="panel-card">
+                        <div class="panel-card-header" style="flex-wrap:wrap; gap:12px;">
+                            <div>
+                                <h2>🛡️ Sentinela 24h — Rejeições &amp; Campanhas Escaladas</h2>
+                                <p>Detecta anúncios rejeitados (<code>DISAPPROVED</code> / <code>WITH_ISSUES</code>), prioriza campanhas escaladas (&gt; $1/dia), agrupa reincidências e gera recomendação prática via Gemini IA.</p>
+                                <div id="sentinel-last-scan-label" class="text-muted" style="font-size:11.5px; margin-top:4px;">Carregando histórico...</div>
+                            </div>
+                            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                                <select id="sentinel-scan-account-select" class="twod-input" style="min-width:210px; font-size:12px;">
+                                    <option value="all">🌐 Todas as Contas Ativas</option>
+                                </select>
+                                <button type="button" id="btn-sentinel-scan-now" class="btn btn-primary" onclick="runSentinelScanFromUI()">🔍 Varrer Contas Agora</button>
+                                <button type="button" id="btn-sentinel-global-ai" class="btn btn-outline" onclick="analyzeSentinelGlobal()">🧠 Diagnóstico Geral IA</button>
+                                <button type="button" id="btn-sentinel-cfg-toggle" class="btn btn-outline btn-sm" onclick="toggleSentinelConfigPanel()">⚙️ Configurar 24h &amp; Telegram</button>
+                            </div>
+                        </div>
+
+                        <div id="sentinel-status-banner" class="twod-hidden"></div>
+
+                        <div class="sentinel-kpi-grid">
+                            <div class="sentinel-kpi-card tone-fire">
+                                <span class="sentinel-kpi-label">🔥 Escaladas Caindo</span>
+                                <strong id="sentinel-kpi-scaled" class="sentinel-kpi-val">0</strong>
+                                <span class="sentinel-kpi-sub">Orçamento &gt; $1/dia ou gasto alto</span>
+                            </div>
+                            <div class="sentinel-kpi-card tone-err">
+                                <span class="sentinel-kpi-label">❌ Rejeições Ativas</span>
+                                <strong id="sentinel-kpi-active" class="sentinel-kpi-val">0</strong>
+                                <span class="sentinel-kpi-sub">DISAPPROVED / WITH_ISSUES</span>
+                            </div>
+                            <div class="sentinel-kpi-card tone-warn">
+                                <span class="sentinel-kpi-label">🔁 Padrões Reincidentes</span>
+                                <strong id="sentinel-kpi-recurring" class="sentinel-kpi-val">0 posts / 0 págs</strong>
+                                <span class="sentinel-kpi-sub">2+ quedas registradas</span>
+                            </div>
+                            <div class="sentinel-kpi-card tone-info">
+                                <span class="sentinel-kpi-label">🤖 Análises IA Salvas</span>
+                                <strong id="sentinel-kpi-ai" class="sentinel-kpi-val">0</strong>
+                                <span class="sentinel-kpi-sub">Diagnóstico Gemini pronto</span>
+                            </div>
+                        </div>
+
+                        <!-- PAINEL CONFIGURAÇÃO 24H & ALERTAS (ADMIN) -->
+                        <div id="sentinel-config-body" class="sentinel-config-card twod-hidden">
+                            <div id="sentinel-admin-cfg-wrap">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                                    <h3 style="margin:0;">⏰ Como Deixar Olhando 24h por Dia (Render Free + Cron + Telegram)</h3>
+                                    <span id="sentinel-tg-status-pill" class="studio-mini-badge muted">🔕 Alerta não configurado</span>
+                                </div>
+                                <p class="text-muted" style="font-size:12px; margin-bottom:12px;">
+                                    O plano gratuito do Render hiberna após 15 min sem acessos. Para vigiar <strong>24h por dia grátis</strong>: defina uma chave abaixo, copie a URL do Cron e crie um ping gratuito a cada <strong>10 ou 15 min</strong> no <strong>cron-job.org</strong> (ele acorda o backend, checa só anúncios rejeitados gastando mínima cota, roda IA nas escaladas novas e manda no Telegram).
+                                </p>
+
+                                <div class="sentinel-cfg-grid">
+                                    <div class="form-group">
+                                        <label>Orçamento Escalado acima de ($ USD/dia):</label>
+                                        <input type="number" step="0.25" min="0.5" id="sentinel-cfg-scale-budget" class="twod-input" value="1.25">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Gasto Diário Alto a partir de ($ USD):</label>
+                                        <input type="number" step="0.5" min="0.5" id="sentinel-cfg-scale-spend" class="twod-input" value="3.00">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Janela de Histórico (dias, 0=todos):</label>
+                                        <input type="number" min="0" max="90" id="sentinel-cfg-lookback" class="twod-input" value="14">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Intervalo mínimo no Cron (min):</label>
+                                        <input type="number" min="3" max="1440" id="sentinel-cfg-interval" class="twod-input" value="15">
+                                    </div>
+                                </div>
+
+                                <div class="sentinel-cfg-grid" style="margin-top:8px;">
+                                    <div class="form-group">
+                                        <label>Telegram Bot Token (opcional, @BotFather):</label>
+                                        <input type="password" id="sentinel-cfg-tg-token" class="twod-input" placeholder="Deixe vazio para manter o salvo" style="font-family:monospace; font-size:12px;">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Telegram Chat ID (@userinfobot):</label>
+                                        <input type="text" id="sentinel-cfg-tg-chat" class="twod-input" placeholder="Ex: 123456789" style="font-family:monospace; font-size:12px;">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Webhook Discord / Slack / Make (opcional):</label>
+                                        <input type="password" id="sentinel-cfg-webhook" class="twod-input" placeholder="https://discord.com/api/webhooks/..." style="font-family:monospace; font-size:12px;">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Chave Secreta do Cron 24h (<code>SENTINEL_CRON_KEY</code>):</label>
+                                        <div style="display:flex; gap:6px;">
+                                            <input type="text" id="sentinel-cfg-cron-key" class="twod-input" placeholder="Clique em Gerar ou digite" oninput="updateSentinelCronUrlPreview()" style="font-family:monospace; font-size:12px;">
+                                            <button type="button" class="btn btn-outline btn-sm" onclick="generateSentinelCronKey()">🎲 Gerar</button>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div style="display:flex; gap:14px; flex-wrap:wrap; margin-top:10px; font-size:12px;">
+                                    <label><input type="checkbox" id="sentinel-cfg-auto-ai" checked> 🤖 Analisar novas escaladas com Gemini automaticamente</label>
+                                    <label><input type="checkbox" id="sentinel-cfg-auto-alert" checked> 📲 Enviar alerta Telegram/Webhook ao detectar nova queda</label>
+                                    <label><input type="checkbox" id="sentinel-cfg-alert-scaled-only"> 🔥 No Cron 24h, alertar apenas campanhas ESCALADAS</label>
+                                </div>
+
+                                <div class="sentinel-cron-url-box">
+                                    <span style="font-size:11.5px; color:var(--text-muted);">URL para Ping 24h:</span>
+                                    <code id="sentinel-cron-url-preview" style="font-size:11.5px; word-break:break-all; flex:1;"></code>
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="copySentinelCronUrl()">📋 Copiar URL Cron</button>
+                                </div>
+
+                                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
+                                    <button type="button" class="btn btn-primary btn-sm" onclick="saveSentinelConfigFromUI()">💾 Salvar Config 24h</button>
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="testSentinelAlertFromUI()">📲 Testar Alerta no Celular</button>
+                                    <button type="button" class="btn btn-outline btn-sm" onclick="clearSentinelHistory(false)">🧹 Limpar Resolvidos</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="sentinel-global-ai-box" class="sentinel-global-ai-box twod-hidden"></div>
+
+                        <h3 style="margin:18px 0 10px 0; font-size:14.5px;">🔁 Por Que Está Caindo Toda Hora? (Top Reincidências)</h3>
+                        <div id="sentinel-patterns-grid" class="sentinel-patterns-grid"></div>
+
+                        <div class="sentinel-filter-bar">
+                            <label><input type="checkbox" id="sentinel-flt-scaled" onchange="onSentinelFilterChanged()"> 🔥 Só Escaladas (&gt;$1/dia)</label>
+                            <label><input type="checkbox" id="sentinel-flt-recurring" onchange="onSentinelFilterChanged()"> 🔁 Só Reincidentes (2+)</label>
+                            <label><input type="checkbox" id="sentinel-flt-disapproved" onchange="onSentinelFilterChanged()"> ❌ Só DISAPPROVED</label>
+                            <label><input type="checkbox" id="sentinel-flt-resolved" onchange="onSentinelFilterChanged()"> 👁️ Mostrar Resolvidos</label>
+                            <select id="sentinel-flt-account" class="twod-input" style="max-width:220px; font-size:12px;" onchange="onSentinelFilterChanged()">
+                                <option value="all">Todas as contas</option>
+                            </select>
+                            <input type="text" id="sentinel-flt-search" class="twod-input" style="flex:1; min-width:190px; font-size:12px;" placeholder="Buscar PostID, nicho, página, motivo..." oninput="onSentinelFilterChanged()">
+                        </div>
+
+                        <div id="sentinel-incidents-list" class="sentinel-incidents-list"></div>
+                    </div>
+                </section>
+
+                <!-- ============================================== -->
                 <!-- ABA 5: FILA FUN DIGITAL (9 SITES + GESTÃO)     -->
                 <!-- ============================================== -->
                 <section id="tab-fun-digital" class="tab-pane">
@@ -2117,8 +2261,9 @@
         ⬆ Topo
     </button>
 
-    <script src="app.js?v=9.21"></script>
+    <script src="app.js?v=9.22"></script>
     <script src="duplicator_queue.js?v=1.4"></script>
+    <script src="sentinel.js?v=1.0"></script>
     <script src="studio.js?v=1.11"></script>
     <script src="creative_gen.js?v=1.2"></script>
     <script src="campaign_builder.js?v=1.11"></script>
