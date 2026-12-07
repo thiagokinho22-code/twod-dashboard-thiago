@@ -103,7 +103,7 @@ function toggleSentinelConfigPanel() {
     const btn = document.getElementById('btn-sentinel-cfg-toggle');
     sentinelUiState.configOpen = !sentinelUiState.configOpen;
     if (body) body.classList.toggle('twod-hidden', !sentinelUiState.configOpen);
-    if (btn) btn.textContent = sentinelUiState.configOpen ? 'Recolher Config 24h' : '⚙️ Configurar 24h & Telegram';
+    if (btn) btn.textContent = sentinelUiState.configOpen ? 'Recolher Config 24h' : '⚙️ Configurar 24h & WhatsApp';
 }
 
 async function loadSentinelState(silent = false) {
@@ -240,7 +240,19 @@ async function saveSentinelConfigFromUI() {
         auto_analyze_scaled: Boolean(document.getElementById('sentinel-cfg-auto-ai')?.checked),
         auto_alert_enabled: Boolean(document.getElementById('sentinel-cfg-auto-alert')?.checked),
         alert_only_scaled_on_cron: Boolean(document.getElementById('sentinel-cfg-alert-scaled-only')?.checked),
+        wa_template_has_param: Boolean(document.getElementById('sentinel-cfg-wa-tpl-param')?.checked),
     };
+    const waPhoneId = document.getElementById('sentinel-cfg-wa-phone-id')?.value?.trim() || '';
+    const waTok = document.getElementById('sentinel-cfg-wa-token')?.value?.trim() || '';
+    const waTo = document.getElementById('sentinel-cfg-wa-to')?.value?.trim() || '';
+    const waTplEl = document.getElementById('sentinel-cfg-wa-tpl-name');
+    const waTplLang = document.getElementById('sentinel-cfg-wa-tpl-lang')?.value?.trim() || 'pt_BR';
+    if (waPhoneId) payload.wa_phone_number_id = waPhoneId;
+    if (waTok) payload.wa_access_token = waTok;
+    if (waTo) payload.wa_to_phone = waTo;
+    if (waTplEl) payload.wa_template_name = waTplEl.value.trim();
+    if (waTplLang) payload.wa_template_lang = waTplLang;
+
     const tgTok = document.getElementById('sentinel-cfg-tg-token')?.value?.trim() || '';
     const tgChat = document.getElementById('sentinel-cfg-tg-chat')?.value?.trim() || '';
     const whUrl = document.getElementById('sentinel-cfg-webhook')?.value?.trim() || '';
@@ -262,7 +274,7 @@ async function saveSentinelConfigFromUI() {
             return;
         }
         if (data.state) sentinelUiState.data = data.state;
-        setSentinelStatusBanner('✅ Configurações do Sentinela 24h salvas (para fixar após reinício do Render Free, defina também <code>SENTINEL_CRON_KEY</code>, <code>SENTINEL_TELEGRAM_BOT_TOKEN</code> e <code>SENTINEL_TELEGRAM_CHAT_ID</code> nas Env Vars do Render).', 'success');
+        setSentinelStatusBanner('✅ Configurações do Sentinela 24h salvas (para fixar no Render após reinícios, salve também <code>SENTINEL_CRON_KEY</code>, <code>SENTINEL_WA_PHONE_NUMBER_ID</code>, <code>SENTINEL_WA_ACCESS_TOKEN</code> e <code>SENTINEL_WA_TO_PHONE</code> nas Env Vars do Render).', 'success');
         renderSentinelAll();
     } catch (e) {
         setSentinelStatusBanner(`❌ Erro ao salvar config: ${_sentEsc(e.message)}`, 'error');
@@ -281,7 +293,7 @@ async function testSentinelAlertFromUI() {
             setSentinelStatusBanner(`⚠️ Teste de alerta falhou: ${_sentEsc(data.error || JSON.stringify(data.channels || {}))}`, 'warn');
             return;
         }
-        setSentinelStatusBanner('✅ Mensagem de teste enviada! Confira seu Telegram/Webhook agora.', 'success');
+        setSentinelStatusBanner('✅ Mensagem de teste enviada! Confira seu WhatsApp (ou Telegram/Webhook) agora.', 'success');
     } catch (e) {
         setSentinelStatusBanner(`❌ Erro ao testar alerta: ${_sentEsc(e.message)}`, 'error');
     }
@@ -374,15 +386,29 @@ function renderSentinelAll() {
     setChk('sentinel-cfg-auto-ai', cfg.auto_analyze_scaled);
     setChk('sentinel-cfg-auto-alert', cfg.auto_alert_enabled);
     setChk('sentinel-cfg-alert-scaled-only', cfg.alert_only_scaled_on_cron);
+    setChk('sentinel-cfg-wa-tpl-param', cfg.wa_template_has_param !== false);
+    if (cfg.wa_phone_number_id && !String(cfg.wa_phone_number_id).includes('*')) {
+        setVal('sentinel-cfg-wa-phone-id', cfg.wa_phone_number_id);
+    }
+    if (cfg.wa_to_phone && !String(cfg.wa_to_phone).includes('*')) {
+        setVal('sentinel-cfg-wa-to', cfg.wa_to_phone);
+    }
+    setVal('sentinel-cfg-wa-tpl-name', cfg.wa_template_name ?? '');
+    setVal('sentinel-cfg-wa-tpl-lang', cfg.wa_template_lang || 'pt_BR');
     if (cfg.telegram_chat_id && !String(cfg.telegram_chat_id).includes('*')) {
         setVal('sentinel-cfg-tg-chat', cfg.telegram_chat_id);
     }
     const tgBadge = document.getElementById('sentinel-tg-status-pill');
     if (tgBadge) {
+        const hasWa = Boolean(cfg.has_wa_token && cfg.wa_phone_number_id && cfg.wa_to_phone);
         const hasTg = Boolean(cfg.has_telegram_token);
         const hasWh = Boolean(cfg.has_webhook_url);
-        tgBadge.textContent = hasTg ? '📲 Telegram Ativo' : (hasWh ? '🔔 Webhook Ativo' : '🔕 Alerta não configurado');
-        tgBadge.className = `studio-mini-badge ${hasTg || hasWh ? 'ok' : 'muted'}`;
+        const activeList = [];
+        if (hasWa) activeList.push('💬 WhatsApp Oficial');
+        if (hasTg) activeList.push('📲 Telegram');
+        if (hasWh) activeList.push('🔔 Webhook');
+        tgBadge.textContent = activeList.length ? `${activeList.join(' + ')} Ativo` : '🔕 Alerta não configurado';
+        tgBadge.className = `studio-mini-badge ${activeList.length ? 'ok' : 'muted'}`;
     }
     const adminCfgWrap = document.getElementById('sentinel-admin-cfg-wrap');
     if (adminCfgWrap && typeof window.currentUser !== 'undefined' && window.currentUser) {

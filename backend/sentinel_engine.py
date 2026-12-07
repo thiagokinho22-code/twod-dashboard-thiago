@@ -57,6 +57,12 @@ def _default_config():
         "auto_analyze_scaled": True,
         "auto_alert_enabled": True,
         "alert_only_scaled_on_cron": False,
+        "wa_phone_number_id": "",
+        "wa_access_token": "",
+        "wa_to_phone": "",
+        "wa_template_name": "",
+        "wa_template_lang": "pt_BR",
+        "wa_template_has_param": True,
         "telegram_bot_token": "",
         "telegram_chat_id": "",
         "webhook_url": "",
@@ -156,6 +162,16 @@ def _merge_env_secrets_into_config(cfg, env_vars):
     if isinstance(cfg, dict):
         merged.update(cfg)
     if isinstance(env_vars, dict):
+        if not merged.get("wa_phone_number_id") and env_vars.get("SENTINEL_WA_PHONE_NUMBER_ID"):
+            merged["wa_phone_number_id"] = str(env_vars.get("SENTINEL_WA_PHONE_NUMBER_ID") or "").strip()
+        if not merged.get("wa_access_token") and env_vars.get("SENTINEL_WA_ACCESS_TOKEN"):
+            merged["wa_access_token"] = str(env_vars.get("SENTINEL_WA_ACCESS_TOKEN") or "").strip()
+        if not merged.get("wa_to_phone") and env_vars.get("SENTINEL_WA_TO_PHONE"):
+            merged["wa_to_phone"] = str(env_vars.get("SENTINEL_WA_TO_PHONE") or "").strip()
+        if not merged.get("wa_template_name") and env_vars.get("SENTINEL_WA_TEMPLATE_NAME"):
+            merged["wa_template_name"] = str(env_vars.get("SENTINEL_WA_TEMPLATE_NAME") or "").strip()
+        if not merged.get("wa_template_lang") and env_vars.get("SENTINEL_WA_TEMPLATE_LANG"):
+            merged["wa_template_lang"] = str(env_vars.get("SENTINEL_WA_TEMPLATE_LANG") or "pt_BR").strip()
         if not merged.get("telegram_bot_token") and env_vars.get("SENTINEL_TELEGRAM_BOT_TOKEN"):
             merged["telegram_bot_token"] = str(env_vars.get("SENTINEL_TELEGRAM_BOT_TOKEN") or "").strip()
         if not merged.get("telegram_chat_id") and env_vars.get("SENTINEL_TELEGRAM_CHAT_ID"):
@@ -265,6 +281,12 @@ def get_public_sentinel_config(cfg, is_admin=False):
         "auto_analyze_scaled": bool(c.get("auto_analyze_scaled", True)),
         "auto_alert_enabled": bool(c.get("auto_alert_enabled", True)),
         "alert_only_scaled_on_cron": bool(c.get("alert_only_scaled_on_cron", False)),
+        "wa_phone_number_id": str(c.get("wa_phone_number_id") or "").strip() if is_admin else _mask_secret(c.get("wa_phone_number_id")),
+        "has_wa_token": bool(str(c.get("wa_access_token") or "").strip()),
+        "wa_to_phone": str(c.get("wa_to_phone") or "").strip() if is_admin else _mask_secret(c.get("wa_to_phone")),
+        "wa_template_name": str(c.get("wa_template_name") or "").strip(),
+        "wa_template_lang": str(c.get("wa_template_lang") or "pt_BR").strip(),
+        "wa_template_has_param": bool(c.get("wa_template_has_param", True)),
         "has_telegram_token": bool(str(c.get("telegram_bot_token") or "").strip()),
         "telegram_chat_id": str(c.get("telegram_chat_id") or "").strip() if is_admin else _mask_secret(c.get("telegram_chat_id")),
         "has_webhook_url": bool(str(c.get("webhook_url") or "").strip()),
@@ -878,7 +900,87 @@ def _send_webhook_message(webhook_url, text, payload_extra=None):
         return False, str(e)
 
 
+def _send_whatsapp_cloud_message(cfg, text_msg, compact_summary=""):
+    phone_id = re.sub(r"\D+", "", str(cfg.get("wa_phone_number_id") or ""))
+    wa_tok = str(cfg.get("wa_access_token") or "").strip()
+    to_digits = re.sub(r"\D+", "", str(cfg.get("wa_to_phone") or ""))
+    if not phone_id or not wa_tok or not to_digits:
+        return False, "Phone Number ID, Token WhatsApp ou número destino ausente"
+
+    tpl_name = str(cfg.get("wa_template_name") or "").strip()
+    tpl_lang = str(cfg.get("wa_template_lang") or "pt_BR").strip() or "pt_BR"
+
+    if tpl_name:
+        if tpl_name.lower() == "hello_world" and tpl_lang == "pt_BR":
+            tpl_lang = "en_US"
+        tpl_obj = {
+            "name": tpl_name,
+            "language": {"code": tpl_lang},
+        }
+        if tpl_name.lower() != "hello_world" and cfg.get("wa_template_has_param", True):
+            raw_param = str(compact_summary or text_msg or "Alerta Sentinela TwoD Hub")
+            sanitized = re.sub(r"[\r\n\t]+", " | ", raw_param)
+            sanitized = re.sub(r" {2,}", " ", sanitized).strip()[:950] or "Alerta Sentinela TwoD Hub"
+            tpl_obj["components"] = [
+                {
+                    "type": "body",
+                    "parameters": [{"type": "text", "text": sanitized}],
+                }
+            ]
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to_digits,
+            "type": "template",
+            "template": tpl_obj,
+        }
+    else:
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_digits,
+            "type": "text",
+            "text": {"preview_url": False, "body": str(text_msg or "")[:4000]},
+        }
+
+    url = f"https://graph.facebook.com/v21.0/{phone_id}/messages"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {wa_tok}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return 200 <= resp.status < 300, ""
+    except urllib.error.HTTPError as e:
+        raw_err = e.read().decode("utf-8", errors="replace")
+        if wa_tok in raw_err:
+            raw_err = raw_err.replace(wa_tok, "[REDACTED]")
+        try:
+            err_j = json.loads(raw_err).get("error") or {}
+            details = ((err_j.get("error_data") or {}).get("details")) or ""
+            msg = err_j.get("message") or raw_err
+            if details:
+                msg = f"{msg} ({details})"
+            return False, f"WhatsApp Cloud HTTP {e.code}: {msg[:260]}"
+        except Exception:
+            return False, f"WhatsApp Cloud HTTP {e.code}: {raw_err[:200]}"
+    except Exception as e:
+        s = str(e)
+        if wa_tok in s:
+            s = s.replace(wa_tok, "[REDACTED]")
+        return False, s
+
+
 def dispatch_sentinel_alerts(cfg, new_incidents, test_mode=False):
+    wa_ok_cfg = bool(
+        re.sub(r"\D+", "", str(cfg.get("wa_phone_number_id") or ""))
+        and str(cfg.get("wa_access_token") or "").strip()
+        and re.sub(r"\D+", "", str(cfg.get("wa_to_phone") or ""))
+    )
     tg_tok = str(cfg.get("telegram_bot_token") or "").strip()
     tg_chat = str(cfg.get("telegram_chat_id") or "").strip()
     wh_url = str(cfg.get("webhook_url") or "").strip()
@@ -889,7 +991,11 @@ def dispatch_sentinel_alerts(cfg, new_incidents, test_mode=False):
             f"Teste de alerta disparado em {_now_iso()}.\n"
             "Quando uma campanha escalada ou anúncio cair na Meta, você receberá o diagnóstico aqui na hora."
         )
+        compact_test = f"Teste OK em {_now_iso()} — Sentinela 24h conectado para monitorar quedas e campanhas escaladas."
         results = {}
+        if wa_ok_cfg:
+            ok, err = _send_whatsapp_cloud_message(cfg, msg, compact_summary=compact_test)
+            results["whatsapp"] = {"ok": ok, "error": err}
         if tg_tok and tg_chat:
             ok, err = _send_telegram_message(tg_tok, tg_chat, msg)
             results["telegram"] = {"ok": ok, "error": err}
@@ -897,9 +1003,10 @@ def dispatch_sentinel_alerts(cfg, new_incidents, test_mode=False):
             ok, err = _send_webhook_message(wh_url, msg, {"test": True})
             results["webhook"] = {"ok": ok, "error": err}
         if not results:
-            return {"sent": False, "error": "Configure Telegram (Token + Chat ID) ou Webhook URL antes de testar."}
+            return {"sent": False, "error": "Configure WhatsApp Cloud API, Telegram ou Webhook URL antes de testar."}
         any_ok = any(v.get("ok") for v in results.values())
-        return {"sent": any_ok, "channels": results}
+        first_err = next((v.get("error") for v in results.values() if not v.get("ok") and v.get("error")), "")
+        return {"sent": any_ok, "channels": results, **({"error": first_err} if (not any_ok and first_err) else {})}
 
     if not cfg.get("auto_alert_enabled", True) or not new_incidents:
         return {"sent": False, "reason": "skipped"}
@@ -912,6 +1019,7 @@ def dispatch_sentinel_alerts(cfg, new_incidents, test_mode=False):
 
     to_alert.sort(key=lambda x: (bool(x.get("is_scaled")), float(x.get("daily_budget_usd") or 0)), reverse=True)
     lines = [f"🚨 Sentinela TwoD Hub — {len(to_alert)} nova(s) queda(s)/rejeição(ões) na Meta:"]
+    compact_parts = []
     for inc in to_alert[:6]:
         scale_tag = f"🔥 ESCALADA ${inc.get('daily_budget_usd', 0):.2f}/dia" if inc.get("is_scaled") else f"${inc.get('daily_budget_usd', 0):.2f}/dia"
         pol = ", ".join(inc.get("policy_codes") or [inc.get("effective_status") or "DISAPPROVED"])
@@ -922,11 +1030,25 @@ def dispatch_sentinel_alerts(cfg, new_incidents, test_mode=False):
             f"  Camp: {inc.get('campaign_name')}\n"
             f"  Conj: {inc.get('adset_name')} | Anúncio: {inc.get('ad_name')} | Motivo: {pol}{ai_line}"
         )
+    for inc in to_alert[:3]:
+        s_tag = f"ESCALADA ${inc.get('daily_budget_usd', 0):.2f}/dia" if inc.get("is_scaled") else f"${inc.get('daily_budget_usd', 0):.2f}/dia"
+        pol = ", ".join(inc.get("policy_codes") or [inc.get("effective_status") or "DISAPPROVED"])
+        ai_v = (inc.get("ai_analysis") or {}).get("verdict") or ""
+        compact_parts.append(
+            f"[{s_tag}] {inc.get('account_name')} • {inc.get('campaign_name')} • Anúncio {inc.get('ad_name')} ({pol})" + (f" -> IA: {ai_v}" if ai_v else "")
+        )
+    compact_summary = f"{len(to_alert)} queda(s) Meta: " + " | ".join(compact_parts)
+    if len(to_alert) > 3:
+        compact_summary += f" (+{len(to_alert) - 3} na dash)"
+
     if len(to_alert) > 6:
         lines.append(f"... e mais {len(to_alert) - 6} item(ns). Confira na aba Sentinela da dashboard.")
     msg = "\n".join(lines)
 
     results = {}
+    if wa_ok_cfg:
+        ok, err = _send_whatsapp_cloud_message(cfg, msg, compact_summary=compact_summary)
+        results["whatsapp"] = {"ok": ok, "error": err}
     if tg_tok and tg_chat:
         ok, err = _send_telegram_message(tg_tok, tg_chat, msg)
         results["telegram"] = {"ok": ok, "error": err}

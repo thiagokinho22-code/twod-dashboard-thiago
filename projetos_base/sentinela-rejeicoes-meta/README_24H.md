@@ -18,10 +18,11 @@ O backend da dashboard no **Render** (`render.yaml`) roda no plano **Free**, que
    - No [cron-job.org](https://cron-job.org) (gratuito), crie 1 Job `GET` para essa URL a cada **10 min** (ou **15 min**).
    - O ping acorda o Render, o Sentinela varre as contas com apenas 1 chamada leve filtrada por conta (`DISAPPROVED` / `WITH_ISSUES`) — pouquíssimo consumo de cota da Meta — e salva o histórico no **OneDrive (`.twod_hub/sentinel_state.json`)**.
 
-3. **Receba alerta no celular na hora que cair (Telegram Grátis):**
-   - Crie um bot no Telegram falando com `@BotFather` (`/newbot`) → pegue o **Bot Token**.
-   - Descubra seu **Chat ID** falando com `@userinfobot`.
-   - Salve no Render (`SENTINEL_TELEGRAM_BOT_TOKEN` e `SENTINEL_TELEGRAM_CHAT_ID`) ou na aba Sentinela.
-   - Assim que uma campanha escalada cair de madrugada, o Gemini já analisa e o alerta chega direto no seu Telegram!
+3. **Receba alerta oficial direto no seu WhatsApp (Meta WhatsApp Cloud API Oficial):**
+   - No [Meta App Dashboard](https://developers.facebook.com/apps/), crie **um App separado** só para alertas (recomendado para não misturar com o App de Ads) e adicione o produto **WhatsApp**.
+   - Use um **número dedicado** (chip que não fique logado no WhatsApp normal do celular) para obter o **Phone Number ID** e um Token com permissão `whatsapp_business_messaging`.
+   - Em **Modelos de Mensagem (Templates)** do WhatsApp Manager, crie **1 template Utility** (ex.: `alerta_sentinela`, idioma `pt_BR`) com corpo: `Alerta Sentinela: {{1}}`. (Assim os alertas chegam 24h por dia mesmo fora da janela de 24h; para testar no sandbox, você também pode usar `hello_world` em `en_US`).
+   - Salve no Render (`SENTINEL_WA_PHONE_NUMBER_ID`, `SENTINEL_WA_ACCESS_TOKEN`, `SENTINEL_WA_TO_PHONE`, `SENTINEL_WA_TEMPLATE_NAME`, `SENTINEL_WA_TEMPLATE_LANG`) ou na aba Sentinela e clique em **📲 Testar Alerta no Celular**.
+   *(Opcionalmente, Telegram Bot e Webhook Discord/Slack/Make também continuam suportados.)*
 
 *(Alternativa opcional: rodar `python sentinela_24h.py --loop` em uma máquina ligada 24h ou contratar o Render Starter $7/mês).*

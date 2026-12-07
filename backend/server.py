@@ -142,6 +142,11 @@ def load_env_vars():
         "HUB_SESSION_SECRET",
         "HUB_INITIAL_PASSWORD",
         "SENTINEL_CRON_KEY",
+        "SENTINEL_WA_PHONE_NUMBER_ID",
+        "SENTINEL_WA_ACCESS_TOKEN",
+        "SENTINEL_WA_TO_PHONE",
+        "SENTINEL_WA_TEMPLATE_NAME",
+        "SENTINEL_WA_TEMPLATE_LANG",
         "SENTINEL_TELEGRAM_BOT_TOKEN",
         "SENTINEL_TELEGRAM_CHAT_ID",
         "SENTINEL_WEBHOOK_URL",
@@ -4001,9 +4006,16 @@ class APIHandler(BaseHTTPRequestHandler):
                     cfg["auto_alert_enabled"] = bool(payload["auto_alert_enabled"])
                 if "alert_only_scaled_on_cron" in payload:
                     cfg["alert_only_scaled_on_cron"] = bool(payload["alert_only_scaled_on_cron"])
+                if "wa_template_has_param" in payload:
+                    cfg["wa_template_has_param"] = bool(payload["wa_template_has_param"])
 
                 env_updates = {}
                 for json_k, env_k in [
+                    ("wa_phone_number_id", "SENTINEL_WA_PHONE_NUMBER_ID"),
+                    ("wa_access_token", "SENTINEL_WA_ACCESS_TOKEN"),
+                    ("wa_to_phone", "SENTINEL_WA_TO_PHONE"),
+                    ("wa_template_name", "SENTINEL_WA_TEMPLATE_NAME"),
+                    ("wa_template_lang", "SENTINEL_WA_TEMPLATE_LANG"),
                     ("telegram_bot_token", "SENTINEL_TELEGRAM_BOT_TOKEN"),
                     ("telegram_chat_id", "SENTINEL_TELEGRAM_CHAT_ID"),
                     ("webhook_url", "SENTINEL_WEBHOOK_URL"),
@@ -4012,10 +4024,12 @@ class APIHandler(BaseHTTPRequestHandler):
                     if payload.get(f"clear_{json_k}"):
                         cfg[json_k] = ""
                         env_updates[env_k] = ""
-                    elif json_k in payload and str(payload[json_k] or "").strip():
-                        val = str(payload[json_k]).strip()
-                        cfg[json_k] = val
-                        env_updates[env_k] = val
+                    elif json_k in payload:
+                        val = str(payload[json_k] or "").strip()
+                        # Para segredos (tokens/webhook/cron_key), campo vazio mantém o salvo; template vazio permite texto 24h
+                        if val or json_k == "wa_template_name":
+                            cfg[json_k] = val
+                            env_updates[env_k] = val
 
                 if env_updates:
                     save_env_vars(env_updates)

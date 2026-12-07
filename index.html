@@ -1750,7 +1750,7 @@
                                 </select>
                                 <button type="button" id="btn-sentinel-scan-now" class="btn btn-primary" onclick="runSentinelScanFromUI()">🔍 Varrer Contas Agora</button>
                                 <button type="button" id="btn-sentinel-global-ai" class="btn btn-outline" onclick="analyzeSentinelGlobal()">🧠 Diagnóstico Geral IA</button>
-                                <button type="button" id="btn-sentinel-cfg-toggle" class="btn btn-outline btn-sm" onclick="toggleSentinelConfigPanel()">⚙️ Configurar 24h &amp; Telegram</button>
+                                <button type="button" id="btn-sentinel-cfg-toggle" class="btn btn-outline btn-sm" onclick="toggleSentinelConfigPanel()">⚙️ Configurar 24h &amp; WhatsApp</button>
                             </div>
                         </div>
 
@@ -1783,11 +1783,11 @@
                         <div id="sentinel-config-body" class="sentinel-config-card twod-hidden">
                             <div id="sentinel-admin-cfg-wrap">
                                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                                    <h3 style="margin:0;">⏰ Como Deixar Olhando 24h por Dia (Render Free + Cron + Telegram)</h3>
+                                    <h3 style="margin:0;">⏰ Como Deixar Olhando 24h por Dia (Render Free + Cron + WhatsApp Oficial)</h3>
                                     <span id="sentinel-tg-status-pill" class="studio-mini-badge muted">🔕 Alerta não configurado</span>
                                 </div>
                                 <p class="text-muted" style="font-size:12px; margin-bottom:12px;">
-                                    O plano gratuito do Render hiberna após 15 min sem acessos. Para vigiar <strong>24h por dia grátis</strong>: defina uma chave abaixo, copie a URL do Cron e crie um ping gratuito a cada <strong>10 ou 15 min</strong> no <strong>cron-job.org</strong> (ele acorda o backend, checa só anúncios rejeitados gastando mínima cota, roda IA nas escaladas novas e manda no Telegram).
+                                    O plano gratuito do Render hiberna após 15 min sem acessos. Para vigiar <strong>24h por dia grátis</strong>: defina uma chave abaixo, copie a URL do Cron e crie um ping gratuito a cada <strong>10 ou 15 min</strong> no <strong>cron-job.org</strong> (ele acorda o backend, checa só anúncios rejeitados gastando mínima cota, roda IA nas escaladas novas e manda direto no seu WhatsApp).
                                 </p>
 
                                 <div class="sentinel-cfg-grid">
@@ -1809,19 +1809,42 @@
                                     </div>
                                 </div>
 
-                                <div class="sentinel-cfg-grid" style="margin-top:8px;">
-                                    <div class="form-group">
-                                        <label>Telegram Bot Token (opcional, @BotFather):</label>
-                                        <input type="password" id="sentinel-cfg-tg-token" class="twod-input" placeholder="Deixe vazio para manter o salvo" style="font-family:monospace; font-size:12px;">
+                                <div style="margin-top:12px; padding:10px 12px; border-radius:8px; border:1px solid rgba(16,185,129,0.3); background:rgba(16,185,129,0.06);">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                                        <strong style="font-size:12.5px; color:#6ee7b7;">💬 WhatsApp Cloud API Oficial (Meta Developers — sem terceiros)</strong>
+                                        <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm" style="text-decoration:none; font-size:11px; padding:3px 9px;">Abrir Meta Developers ↗</a>
                                     </div>
-                                    <div class="form-group">
-                                        <label>Telegram Chat ID (@userinfobot):</label>
-                                        <input type="text" id="sentinel-cfg-tg-chat" class="twod-input" placeholder="Ex: 123456789" style="font-family:monospace; font-size:12px;">
+                                    <p class="text-muted" style="font-size:11.5px; margin-bottom:8px;">
+                                        Recomendado usar um <strong>App Meta separado só para WhatsApp</strong> (com 1 número exclusivo) + Template Utility aprovado (ex.: <code>alerta_sentinela</code> com corpo <code>Alerta: {{1}}</code>) para receber a qualquer hora fora da janela de 24h. Para testar rápido no sandbox Meta, use <code>hello_world</code> (<code>en_US</code>).
+                                    </p>
+                                    <div class="sentinel-cfg-grid">
+                                        <div class="form-group">
+                                            <label>Phone Number ID (Meta WhatsApp):</label>
+                                            <input type="text" id="sentinel-cfg-wa-phone-id" class="twod-input" placeholder="Ex: 109876543210987" style="font-family:monospace; font-size:12px;">
+                                        </div>
+                                        <div class="form-group">
+                                            <label>Token WhatsApp (<code>whatsapp_business_messaging</code>):</label>
+                                            <input type="password" id="sentinel-cfg-wa-token" class="twod-input" placeholder="Deixe vazio para manter o salvo" style="font-family:monospace; font-size:12px;">
+                                        </div>
+                                        <div class="form-group">
+                                            <label>Seu WhatsApp Destino (55 + DDD + Número):</label>
+                                            <input type="text" id="sentinel-cfg-wa-to" class="twod-input" placeholder="Ex: 5511999998888" style="font-family:monospace; font-size:12px;">
+                                        </div>
+                                        <div class="form-group">
+                                            <label>Nome do Template (ou vazio p/ janela 24h):</label>
+                                            <input type="text" id="sentinel-cfg-wa-tpl-name" class="twod-input" placeholder="Ex: alerta_sentinela ou hello_world" style="font-family:monospace; font-size:12px;">
+                                        </div>
+                                        <div class="form-group">
+                                            <label>Idioma do Template:</label>
+                                            <input type="text" id="sentinel-cfg-wa-tpl-lang" class="twod-input" value="pt_BR" placeholder="pt_BR ou en_US" style="font-family:monospace; font-size:12px;">
+                                        </div>
+                                        <div class="form-group" style="justify-content:flex-end;">
+                                            <label style="font-size:11.5px;"><input type="checkbox" id="sentinel-cfg-wa-tpl-param" checked> Template tem variável <code>{{1}}</code> com resumo da queda</label>
+                                        </div>
                                     </div>
-                                    <div class="form-group">
-                                        <label>Webhook Discord / Slack / Make (opcional):</label>
-                                        <input type="password" id="sentinel-cfg-webhook" class="twod-input" placeholder="https://discord.com/api/webhooks/..." style="font-family:monospace; font-size:12px;">
-                                    </div>
+                                </div>
+
+                                <div class="sentinel-cfg-grid" style="margin-top:10px;">
                                     <div class="form-group">
                                         <label>Chave Secreta do Cron 24h (<code>SENTINEL_CRON_KEY</code>):</label>
                                         <div style="display:flex; gap:6px;">
@@ -1829,11 +1852,23 @@
                                             <button type="button" class="btn btn-outline btn-sm" onclick="generateSentinelCronKey()">🎲 Gerar</button>
                                         </div>
                                     </div>
+                                    <div class="form-group">
+                                        <label>Telegram Bot Token (opcional):</label>
+                                        <input type="password" id="sentinel-cfg-tg-token" class="twod-input" placeholder="Deixe vazio para manter o salvo" style="font-family:monospace; font-size:12px;">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Telegram Chat ID (opcional):</label>
+                                        <input type="text" id="sentinel-cfg-tg-chat" class="twod-input" placeholder="Ex: 123456789" style="font-family:monospace; font-size:12px;">
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Webhook Discord / Make (opcional):</label>
+                                        <input type="password" id="sentinel-cfg-webhook" class="twod-input" placeholder="https://discord.com/api/webhooks/..." style="font-family:monospace; font-size:12px;">
+                                    </div>
                                 </div>
 
                                 <div style="display:flex; gap:14px; flex-wrap:wrap; margin-top:10px; font-size:12px;">
                                     <label><input type="checkbox" id="sentinel-cfg-auto-ai" checked> 🤖 Analisar novas escaladas com Gemini automaticamente</label>
-                                    <label><input type="checkbox" id="sentinel-cfg-auto-alert" checked> 📲 Enviar alerta Telegram/Webhook ao detectar nova queda</label>
+                                    <label><input type="checkbox" id="sentinel-cfg-auto-alert" checked> 📲 Enviar alerta WhatsApp/Telegram ao detectar nova queda</label>
                                     <label><input type="checkbox" id="sentinel-cfg-alert-scaled-only"> 🔥 No Cron 24h, alertar apenas campanhas ESCALADAS</label>
                                 </div>
 
@@ -2263,7 +2298,7 @@
 
     <script src="app.js?v=9.22"></script>
     <script src="duplicator_queue.js?v=1.4"></script>
-    <script src="sentinel.js?v=1.0"></script>
+    <script src="sentinel.js?v=1.1"></script>
     <script src="studio.js?v=1.11"></script>
     <script src="creative_gen.js?v=1.2"></script>
     <script src="campaign_builder.js?v=1.11"></script>
