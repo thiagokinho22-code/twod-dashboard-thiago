@@ -1556,6 +1556,9 @@ def start_render_job_async(campaigns, options, get_tok_fn, find_work_ids_fn, on_
 
 GEMINI_TTS_MODELS = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts")
 GEMINI_TEXT_MODELS = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
+_TTS_ROUTE_LOCK = threading.Lock()
+_DEAD_TTS_ROUTES = set()
+_PREFERRED_TTS_ROUTE = None
 
 LANG_NATIVE_EN = {
     "pt": "Brazilian Portuguese",
@@ -1679,8 +1682,26 @@ def _post_gemini_json(url, payload, api_key):
     return None, "Timeout na chamada Gemini.", 0
 
 
+def _describe_empty_gemini_audio(resp_json):
+    """Extrai blockReason/finishReason quando o Gemini retorna 200 sem audio bytes."""
+    if not isinstance(resp_json, dict):
+        return ""
+    parts = []
+    pf = resp_json.get("promptFeedback") or {}
+    if isinstance(pf, dict) and pf.get("blockReason"):
+        parts.append(f"blockReason={pf.get('blockReason')}")
+    for cand in (resp_json.get("candidates") or []):
+        if isinstance(cand, dict) and cand.get("finishReason"):
+            parts.append(f"finishReason={cand.get('finishReason')}")
+            break
+    if resp_json.get("status") and resp_json.get("status") != "completed":
+        parts.append(f"status={resp_json.get('status')}")
+    return ", ".join(parts)
+
+
 def _gemini_tts_synthesize(text, voice, style, api_key):
     """Sintetiza locução usando Gemini Interactions API com fallback automático para generateContent."""
+    global _PREFERRED_TTS_ROUTE
     clean_text = str(text or "").strip()
     if not clean_text:
         raise ValueError("Texto da locução vazio.")
@@ -1690,63 +1711,87 @@ def _gemini_tts_synthesize(text, voice, style, api_key):
     chosen_voice = (voice or "Kore").strip() or "Kore"
     chosen_style = (style or "Engaging, clear and natural Brazilian ad narrator").strip()
 
+    all_routes = []
+    for m_id in GEMINI_TTS_MODELS:
+        all_routes.append((m_id, "interactions"))
+        all_routes.append((m_id, "generateContent"))
+
+    with _TTS_ROUTE_LOCK:
+        preferred = _PREFERRED_TTS_ROUTE
+        dead = set(_DEAD_TTS_ROUTES)
+
+    ordered_routes = [r for r in ([preferred] if preferred else []) + all_routes if r and r not in dead]
+    dedup_routes = []
+    seen_r = set()
+    for r in ordered_routes:
+        if r not in seen_r:
+            seen_r.add(r)
+            dedup_routes.append(r)
+    if not dedup_routes:
+        dedup_routes = list(all_routes)
+
     last_err = "Falha desconhecida ao gerar áudio no Gemini."
-    for model_id in GEMINI_TTS_MODELS:
-        # 1) Interactions API (suporta speech_metadata/style direto)
-        inter_payload = {
-            "model": model_id,
-            "input": [{
-                "type": "user_input",
-                "content": [{
-                    "type": "text",
-                    "text": clean_text,
-                    "annotations": [{
-                        "type": "speech_metadata",
-                        "style": chosen_style,
+    quota_err = ""
+    for model_id, mode in dedup_routes:
+        if mode == "interactions":
+            inter_payload = {
+                "model": model_id,
+                "input": [{
+                    "type": "user_input",
+                    "content": [{
+                        "type": "text",
+                        "text": clean_text,
+                        "annotations": [{
+                            "type": "speech_metadata",
+                            "style": chosen_style,
+                        }],
                     }],
                 }],
-            }],
-            "response_format": {"type": "audio"},
-            "generation_config": {
-                "speech_config": [{"voice": chosen_voice}]
-            },
-        }
-        res_json, err_msg, code = _post_gemini_json(
-            "https://generativelanguage.googleapis.com/v1beta/interactions",
-            inter_payload,
-            api_key,
-        )
+                "response_format": {"type": "audio"},
+                "generation_config": {
+                    "speech_config": [{"voice": chosen_voice}]
+                },
+            }
+            res_json, err_msg, code = _post_gemini_json(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                inter_payload,
+                api_key,
+            )
+        else:
+            gc_payload = {
+                "contents": [{"parts": [{"text": clean_text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {"voiceName": chosen_voice}
+                        }
+                    },
+                },
+            }
+            gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model_id)}:generateContent"
+            res_json, err_msg, code = _post_gemini_json(gc_url, gc_payload, api_key)
+
         if res_json:
             audio_bytes, mime = _extract_gemini_audio_bytes(res_json)
             if audio_bytes:
+                with _TTS_ROUTE_LOCK:
+                    _PREFERRED_TTS_ROUTE = (model_id, mode)
                 return audio_bytes, mime, model_id
-            last_err = f"Modelo {model_id} (interactions) respondeu sem áudio."
+            reason = _describe_empty_gemini_audio(res_json)
+            last_err = f"Modelo {model_id} ({mode}) respondeu sem áudio" + (f" ({reason})" if reason else ".")
+            continue
+
+        if code == 404 or (err_msg and ("not found" in err_msg.lower() or "not supported for" in err_msg.lower())):
+            with _TTS_ROUTE_LOCK:
+                _DEAD_TTS_ROUTES.add((model_id, mode))
+        if code == 429 and err_msg:
+            quota_err = f"Cota da Gemini API atingida (HTTP 429 — {model_id}): {err_msg}"
+            last_err = quota_err
         elif err_msg:
-            last_err = f"HTTP {code} ({model_id}/interactions): {err_msg}"
+            last_err = f"HTTP {code} ({model_id}/{mode}): {err_msg}"
 
-        # 2) Fallback: generateContent padrão com responseModalities=["AUDIO"]
-        gc_payload = {
-            "contents": [{"parts": [{"text": clean_text}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {
-                        "prebuiltVoiceConfig": {"voiceName": chosen_voice}
-                    }
-                },
-            },
-        }
-        gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model_id)}:generateContent"
-        gc_json, gc_err, gc_code = _post_gemini_json(gc_url, gc_payload, api_key)
-        if gc_json:
-            audio_bytes, mime = _extract_gemini_audio_bytes(gc_json)
-            if audio_bytes:
-                return audio_bytes, mime, model_id
-            last_err = f"Modelo {model_id} (generateContent) respondeu sem áudio."
-        elif gc_err:
-            last_err = f"HTTP {gc_code} ({model_id}): {gc_err}"
-
-    raise RuntimeError(last_err)
+    raise RuntimeError(quota_err or last_err)
 
 
 def _convert_audio_bytes_to_mp3(audio_bytes, mime_type, out_mp3_path, tmp_dir):
@@ -1878,8 +1923,13 @@ def generate_audios_to_onedrive_cloud(
             except Exception as lang_err:
                 errors.append({"lang_code": code, "lang_name": lang_name, "error": str(lang_err)})
 
+        summary_error = "; ".join(
+            f"{str(e.get('lang_code') or '').upper()}: {e.get('error')}"
+            for e in errors if isinstance(e, dict) and e.get("error")
+        )
         return {
             "success": len(generated) > 0,
+            "error": "" if len(generated) > 0 else (summary_error or "Falha ao gerar áudio via Gemini TTS."),
             "campaign_name": folder_name,
             "audio_folder": aud_folder["name"],
             "audio_folder_id": aud_folder["id"],

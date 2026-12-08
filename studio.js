@@ -843,9 +843,13 @@ async function requestGenerateAudios({
             gemini_api_key: geminiApiKey
         })
     });
-    const data = await resp.json();
+    const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.success) {
-        throw new Error(data.error || `Erro HTTP ${resp.status}`);
+        const detailed = data.error
+            || (Array.isArray(data.errors) && data.errors.length > 0
+                ? data.errors.map(e => e?.error || e?.message || '').filter(Boolean).join('; ')
+                : '');
+        throw new Error(detailed || `Erro HTTP ${resp.status}`);
     }
     return data;
 }
@@ -1939,7 +1943,7 @@ function renderWeeklyPdfPreview() {
                             </div>
                         </div>
                     </label>
-                    <span class="studio-mini-badge ${badgeCls}">${statusIcon} ${_studioEsc(item.statusDetail || 'Pronto')}</span>
+                    <span class="studio-mini-badge ${badgeCls}" title="${_studioEsc(item.statusDetail || '')}">${statusIcon} ${_studioEsc(item.statusDetail || 'Pronto')}</span>
                 </div>
 
                 <div class="weekly-niche-inputs">
@@ -2068,7 +2072,8 @@ async function processSingleWeeklyItem(item, options) {
             : `✅ ${generated.length}/${languages.length} áudios salvos`;
     } catch (err) {
         item.status = 'error';
-        item.statusDetail = String(err.message || err).slice(0, 70);
+        const fullErr = String(err.message || err);
+        item.statusDetail = fullErr.length > 140 ? `${fullErr.slice(0, 140)}…` : fullErr;
         item.progressLabel = `❌ ${item.statusDetail}`;
     }
 
